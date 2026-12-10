@@ -1,0 +1,157 @@
+#include "nbl/calibration.hpp"
+#include "nbl/campaign.hpp"
+#include "nbl/n03.hpp"
+
+#include <charconv>
+#include <iostream>
+#include <locale>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+
+namespace {
+
+constexpr auto usage =
+    "nbl campaign --manifest FILE --out DIR [--workers N] [--stop-after N]\n"
+    "nbl resume --run DIR [--workers N] [--stop-after N]\n"
+    "nbl fork --ancestor DIR --out DIR\n"
+    "nbl verify --run DIR [--workers N]\n"
+    "nbl report --run DIR [--format markdown|csv]\n"
+    "nbl assay --suite n03\n"
+    "nbl calibrate --manifest FILE --out DIR [--workers N]\n";
+
+class Args {
+public:
+    Args(int argc, char** argv) {
+        for (int i = 2; i < argc; i += 2) {
+            const std::string_view key(argv[i]);
+            if (!key.starts_with("--") || i + 1 == argc || std::string_view(argv[i + 1]).starts_with("--") ||
+                !options_.emplace(key, argv[i + 1]).second) {
+                throw std::invalid_argument("expected a unique option and value: " + std::string(key));
+            }
+        }
+    }
+
+    std::optional<std::string> take(const char* name) {
+        const auto entry = options_.find(name);
+        if (entry == options_.end()) {
+            return {};
+        }
+        auto value = entry->second;
+        options_.erase(entry);
+        return value;
+    }
+
+    std::string required(const char* name) {
+        auto value = take(name);
+        if (!value || value->empty()) {
+            throw std::invalid_argument("missing value for " + std::string(name));
+        }
+        return *value;
+    }
+
+    std::optional<std::uint32_t> number(const char* name) {
+        const auto value = take(name);
+        if (!value) {
+            return {};
+        }
+        std::uint32_t result{};
+        const auto [end, error] = std::from_chars(value->data(), value->data() + value->size(), result);
+        if (error != std::errc{} || end != value->data() + value->size()) {
+            throw std::invalid_argument("expected an unsigned integer for " + std::string(name));
+        }
+        return result;
+    }
+
+    nbl::RunOptions run_options() {
+        return {.workers = number("--workers").value_or(1), .stop_after = number("--stop-after")};
+    }
+
+    void finish() const {
+        if (!options_.empty()) {
+            throw std::invalid_argument("unknown option: " + options_.begin()->first);
+        }
+    }
+
+private:
+    std::map<std::string, std::string> options_;
+};
+
+int run_command(std::string_view command, Args& args) {
+    if (command == "campaign") {
+        const auto manifest = args.required("--manifest");
+        const auto output = args.required("--out");
+        const auto options = args.run_options();
+        args.finish();
+        nbl::write_status(std::cout, nbl::start(output, nbl::load_manifest(manifest), options));
+    } else if (command == "resume") {
+        const auto path = args.required("--run");
+        const auto options = args.run_options();
+        args.finish();
+        nbl::write_status(std::cout, nbl::resume(path, options));
+    } else if (command == "fork") {
+        const auto ancestor = args.required("--ancestor");
+        const auto output = args.required("--out");
+        args.finish();
+        nbl::write_status(std::cout, nbl::fork_run(ancestor, output));
+    } else if (command == "verify") {
+        const auto path = args.required("--run");
+        const auto workers = args.number("--workers").value_or(1);
+        args.finish();
+        const auto run = nbl::read_run(path);
+        nbl::verify_replay(run, workers);
+        std::cout << "replay matched ";
+        nbl::write_status(std::cout, run);
+    } else if (command == "report") {
+        const auto path = args.required("--run");
+        const auto format = args.take("--format").value_or("markdown");
+        args.finish();
+        if (format == "markdown") {
+            nbl::write_report(std::cout, nbl::read_run(path));
+        } else if (format == "csv") {
+            nbl::write_metrics(std::cout, nbl::read_run(path));
+        } else {
+            throw std::invalid_argument("report format must be markdown or csv");
+        }
+    } else if (command == "assay") {
+        const auto suite = args.required("--suite");
+        args.finish();
+        if (suite != "n03") {
+            throw std::invalid_argument("unknown fixture assay: " + suite);
+        }
+        return nbl::write_n03_fixture(std::cout) ? 0 : 1;
+    } else if (command == "calibrate") {
+        const auto manifest = args.required("--manifest");
+        const auto output = args.required("--out");
+        const auto workers = args.number("--workers").value_or(1);
+        args.finish();
+        const auto status = nbl::run_calibration(manifest, output, workers);
+        std::cout << "E02 " << status.complete << " complete, " << status.failed << " failed, "
+                  << status.budget_excluded << " budget-excluded\n";
+        return status.failed == 0 ? 0 : 1;
+    } else {
+        throw std::invalid_argument("unknown command: " + std::string(command));
+    }
+    return 0;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 2 || (argc == 2 && std::string_view(argv[1]) == "--help")) {
+        std::cout << usage;
+        return argc < 2 ? 2 : 0;
+    }
+    try {
+        std::cout.imbue(std::locale::classic());
+        std::cout.exceptions(std::ios::badbit | std::ios::failbit);
+        Args args(argc, argv);
+        const auto result = run_command(argv[1], args);
+        std::cout.flush();
+        return result;
+    } catch (const std::exception& error) {
+        std::cerr << "nbl: " << error.what() << '\n';
+        return 2;
+    }
+}

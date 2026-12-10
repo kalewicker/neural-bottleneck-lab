@@ -1,0 +1,8 @@
+# Public T02 controls. One paired lifetime costs 5*8*24 + 4*96 = 1344 environment steps.
+seed = 41003
+lifetimes = 64
+blocks = 8
+choices = 24
+donor_choices = 96
+batch_lifetimes = 8
+max_env_steps = 86016

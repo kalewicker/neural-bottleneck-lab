@@ -1,0 +1,61 @@
+# Neural Bottleneck Laboratory
+
+The Neural Bottleneck Laboratory is a headless C++20 implementation of the T02 bandit, an N02 mechanism assay with authored recurrent and synaptic controls, and an N03 fixture for paired identity edits and zero-gated residual insertion. The E02 calibration exercises bounded evolutionary search on the same T02 runtime.
+
+## Reproduce the fixtures
+
+Use CMake 3.24 or later, Make, and Clang or GCC on macOS or Linux. From this directory, run the following commands with a fresh destination under `runs/`.
+
+```sh
+cmake --preset release
+cmake --build --preset release --parallel
+ctest --preset release
+build/release/nbl campaign --manifest configs/fixtures/E00.toml --out runs/e00-replay --workers 4
+build/release/nbl verify --run runs/e00-replay --workers 2
+build/release/nbl report --run runs/e00-replay > runs/e00-replay/report.md
+build/release/nbl report --run runs/e00-replay --format csv > runs/e00-replay/metrics.csv
+build/release/nbl assay --suite n03
+```
+
+The `sanitize` configure, build, and test presets enable AddressSanitizer and UndefinedBehaviorSanitizer. Manifests use flat TOML with unsigned integers and single-line arrays of integers.
+
+## E02 evolutionary search calibration
+
+```sh
+build/release/nbl calibrate --manifest configs/calibration/E02.toml --out runs/e02-development --workers 4
+```
+
+The public manifest fixes four seeds, three hidden sizes and two population sizes. Across ten generations including the initial population, every genotype sees two shared lifetimes of four blocks with twelve choices. Selection uses observed rewards. Elites are reevaluated on each fresh generation panel. The top five percent rounded up survive, and size-three tournaments produce children with one Gaussian weight or bias edit each. The sampled sparse topology stays fixed within a lineage. Neural weight updates are disabled for this calibration.
+
+An offline assessor evaluates the first and final training winners on the same eight fresh lifetimes, using keys outside the training panels. It reports expected regret alongside observed reward. Matching training seeds share environment draws across size settings. Population sizes and network sizes spend different amounts of work by design. The comparisons quantify search and cost on this development task.
+
+The runner pins the manifest, build fingerprint and 24-case schedule in `registration/` before evaluation. It reserves a prefix of whole cases under both caps, including assessment. The default caps are 571,392 environment steps and 70,090,752 synapse operations. The `results/` directory publishes case outcomes, generation traces, and a report together. Failed or budget-excluded cases keep their registered rows. Timing lives in a separate file so logical results can be compared byte-for-byte across worker counts. E02 publishes a complete calibration batch, and the lifetime-level resume commands below apply to E00.
+
+The release run, worker benchmarks, and replay checks are recorded in the [E02 closeout](docs/e02-calibration.md).
+
+## T02 task and readouts
+
+The public manifest schedules 64 paired lifetimes of eight blocks of 24 choices. Each hidden mapping is an independent pseudorandom draw. Reward probabilities are 0.8 and 0.2. A potential reward is determined by seed, panel, lifetime, block, choice, and arm. A policy's path through earlier choices therefore cannot change the reward it receives after reconverging with another policy. All neural policies receive a constant channel and a one-hot encoding of the previous action and reward. Feedback arrives after the action, and block boundaries preserve state and carry no observation cue.
+
+The regret endpoint charges 0.6 per inferior-arm choice. The reported work ledger includes five changing-context policy runs per lifetime and four fixed-mapping donor runs. The windowed count reference and both learning controls use only action and reward history. The synaptic control has an authored signed-choice modulation rule. Its learned weight and the fixed recurrent control's motor activation implement comparable leaky accumulation in different state variables.
+
+Each transplant trains the same genome on opposite fixed mappings and reads one choice on a neutral observation with learning frozen. The probes use intact state, reset state, weights alone, activations alone, and restoration of both. Restoration is evaluated before feedback and tests exact motor output bits. Eligibility and reward baseline have no role in that readout. The fixed panel gate is documented in the generated report, and the CSV lists each pair's readouts and trajectory fingerprints. The panel supplies engineering evidence about known mechanisms. Population search, sealed confirmation, and transfer have separate experimental milestones.
+
+## Checkpoints and budget
+
+The unit of work reservation is a whole paired lifetime including donor training. When the environment budget cannot fund another pair, the run preserves its registered denominator and reports `budget_exhausted`. Synapse, neuron, plasticity, tabular, and probe work are recorded as separate counters.
+
+```sh
+build/release/nbl campaign --manifest configs/fixtures/E00.toml --out runs/e00-partial --stop-after 8
+build/release/nbl fork --ancestor runs/e00-partial --out runs/e00-fork
+build/release/nbl resume --run runs/e00-partial --workers 4
+build/release/nbl resume --run runs/e00-fork --workers 2
+```
+
+A checkpoint contains the canonical manifest values, ordered completed outcomes, work, build fingerprint, and a CRC-32 trailer. Forks record the source checkpoint's payload CRC and can resume independently. The format pins a reference source and build configuration. Exact replay is checked with the same executable, and cross-platform numerical agreement is unverified.
+
+The runner follows EBL's publication pattern with a separate NBL format. It takes an exclusive writer lock, closes a staging file, and uses a single rename to publish the outcomes and work together. Resume reads the last committed checkpoint. An abandoned staging file can survive interruption, and the runner reevaluates that unfinished batch. Checkpoints are at batch boundaries between lifetimes. The process-termination test exits after staging and before publication, including at the budget boundary. Power-loss durability is outside this fixture.
+
+## N03 edit controls
+
+The authored parent has an old task and a second task with either an available or absent input feature. Outcomes are measured on fixed examples after eight adaptation examples per valid child and per identity clone. The identity proposal reproduces the parent's own gain when the feature is available. The residual adds a linear hidden unit with a zero outgoing gate, preserves the initial motor outputs, and learns a nonzero gate from feedback. With the parent feature absent, the residual provides a learning signal and enables a retained gain. Invalid target proposals contribute zero child gains in the registered denominator. The assay reports absolute J₁ and the paired difference versus identity for each case.

@@ -1,0 +1,12 @@
+# E02 public development calibration. Reserve the complete matrix before evaluating policies.
+# Per case, count every candidate evaluation plus assessment of the first and final winners.
+seeds = [52001, 52002, 52003, 52004]
+hidden_sizes = [8, 16, 32]
+population_sizes = [16, 32]
+generations = 10
+training_lifetimes = 2
+assessment_lifetimes = 8
+blocks = 4
+choices = 12
+max_env_steps = 571392
+max_syn_ops = 70090752

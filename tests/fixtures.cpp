@@ -1,0 +1,294 @@
+#include "nbl/calibration.hpp"
+#include "nbl/campaign.hpp"
+#include "nbl/rate.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+
+#include <sys/wait.h>
+#include <unistd.h>
+
+namespace {
+
+namespace fs = std::filesystem;
+using namespace nbl;
+
+void require(bool condition, const char* reason) {
+    if (!condition) {
+        throw std::runtime_error(reason);
+    }
+}
+
+template<class Fn>
+void reject(Fn operation, const char* reason) {
+    try {
+        operation();
+    } catch (const std::exception&) {
+        return;
+    }
+    throw std::runtime_error(reason);
+}
+
+class Scratch {
+public:
+    Scratch() {
+        auto pattern = (fs::temp_directory_path() / "nbl-fixtures-XXXXXX").string();
+        if (!::mkdtemp(pattern.data())) {
+            throw std::runtime_error("could not allocate fixture directory");
+        }
+        path = pattern;
+    }
+    ~Scratch() {
+        std::error_code ignored;
+        fs::remove_all(path, ignored);
+    }
+    fs::path path;
+};
+
+void bandit_contract() {
+    std::uint64_t switches = 0;
+    std::array<std::uint64_t, 2> chosen{}, rewards{};
+    for (std::uint32_t i = 0; i < 64; ++i) {
+        Bandit left({1234, 1, i}, {8, 24});
+        Bandit right({1234, 1, i}, {8, 24});
+        require(left.observation() == neutral_observation, "reset leaked the mapping");
+        auto previous = left.best_arm();
+        for (std::uint32_t j = 0; j < 192; ++j) {
+            const auto best = left.best_arm();
+            require(best == right.best_arm(), "actions changed the hidden mapping");
+            if (j % 24 == 0) {
+                switches += static_cast<std::uint64_t>(best != previous);
+                previous = best;
+            } else {
+                require(best == previous, "mapping changed within a block");
+            }
+            const auto r = left.step(Arm::left);
+            const auto r2 = right.step(j % 2 == 0 ? Arm::right : Arm::left);
+            if (j % 2 == 1) {
+                require(r == r2 && left.observation() == right.observation(),
+                        "paired reward changed after different prior actions");
+            }
+            auto observed = neutral_observation;
+            observed[r ? 2 : 1] = 1.0F;
+            require(left.observation() == observed, "observation changed at an unannounced boundary");
+            const auto arm_status = static_cast<std::size_t>(best == Arm::left);
+            ++chosen[arm_status];
+            rewards[arm_status] += static_cast<std::uint64_t>(r);
+        }
+        require(left.done() && right.done(), "wrong lifetime length");
+        reject([&] { left.step(Arm::left); }, "step after terminal succeeded");
+    }
+    require(switches > 180 && switches < 268, "mapping switch frequency outside fixture bounds");
+    require(100 * rewards[0] > 17 * chosen[0] && 100 * rewards[0] < 23 * chosen[0] &&
+            100 * rewards[1] > 77 * chosen[1] && 100 * rewards[1] < 83 * chosen[1],
+            "reward frequencies outside fixture bounds");
+}
+
+void rate_contract() {
+    const Unit linear{0.0F, 1.0F, Activation::linear};
+    const Genome fixed{1, {linear, linear}, {{3, 1, 1, 0.5F}, {1, 0, 1, 1.0F}, {2, 1, 2, 1.0F}}, {1, 2}};
+    RateNetwork net(fixed);
+    reject([&] { net.feedback(true); }, "feedback before action succeeded");
+    require(net.act(std::array{0.5F}) == Arm::left && net.output() == std::array{0.5F, 0.0F},
+            "synchronous edge ordering incorrect");
+    reject([&] { net.act(std::array{0.0F}); }, "action before feedback succeeded");
+    net.feedback(true);
+    require(net.act(std::array{0.0F}) == Arm::right && net.output() == std::array{0.25F, 0.5F},
+            "recurrent update did not use the old state");
+    net.feedback(false);
+    net.reset_lifetime();
+    require(net.output() == std::array{0.0F, 0.0F}, "lifetime reset retained activations");
+
+    const Rule plastic{.eta = 0.05F, .trace_decay = 0.5F, .weight_decay = 0.1F, .pre = 1.0F, .offset = 0.0F};
+    RateNetwork learner({1, {linear, linear}, {{0, 0, 1, 0.0F, plastic}}, {1, 2}, 0.25F});
+    require(learner.act(std::array{1.0F}) == Arm::left && learner.weights()[0] == 0.0F,
+            "reward update ran before action");
+    learner.feedback(true);
+    const auto first = learner.weights()[0];
+    require(std::abs(first - 0.05 * std::tanh(0.5)) < 1e-7, "update used the wrong reward baseline");
+    learner.act(std::array{0.0F});
+    learner.feedback(false, false);
+    require(learner.weights()[0] == first, "frozen update changed the weight");
+    learner.act(std::array{0.0F});
+    learner.feedback(false);
+    require(std::abs(learner.weights()[0] - (0.9 * first + 0.05 * std::tanh(-0.625) * 0.5)) < 1e-7,
+            "trace, previous baseline or frozen-state semantics incorrect");
+    learner.reset_lifetime();
+    require(learner.weights()[0] == 0.0F, "lifetime reset retained learned weights");
+    Genome invalid = fixed;
+    invalid.synapses.back().id = invalid.synapses.front().id;
+    reject([&] { RateNetwork bad(invalid); }, "duplicate edge ID accepted");
+}
+
+std::string read_artifact(const fs::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    require(in.good(), "cannot open fixture artifact");
+    std::ostringstream bytes;
+    bytes << in.rdbuf();
+    return bytes.str();
+}
+
+std::string checkpoint(const fs::path& dir) { return read_artifact(dir / "checkpoint.state"); }
+
+std::string report(const Run& run) {
+    std::ostringstream out;
+    write_report(out, run);
+    return out.str();
+}
+
+std::string metrics(const Run& run) {
+    std::ostringstream out;
+    write_metrics(out, run);
+    return out.str();
+}
+
+void interrupt_before_publish(const fs::path& dir) {
+    const auto child = ::fork();
+    require(child >= 0, "could not fork fixture worker");
+    if (child == 0) {
+        try {
+            RunOptions options;
+            options.workers = 2;
+            options.before_publish = [] { std::_Exit(86); };
+            resume(dir, options);
+        } catch (...) {
+            std::_Exit(87);
+        }
+        std::_Exit(88);
+    }
+    int status{};
+    require(::waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 86,
+            "worker did not reach the commit boundary");
+    require(std::ranges::any_of(fs::directory_iterator(dir), [](const auto& entry) {
+        return entry.path().filename().string().starts_with("checkpoint.pending-");
+    }), "no uncommitted staged state after termination");
+}
+
+void replay_contract(const FixtureConfig& config, const fs::path& scratch) {
+    const auto serial_dir = scratch / "serial";
+    const auto serial = start(serial_dir, config);
+    require(serial.lifetimes.size() == config.lifetimes && fixture_passes(serial),
+            "authored T02 controls did not pass");
+    const auto parallel_dir = scratch / "parallel";
+    const auto parallel = start(parallel_dir, config, {.workers = 4, .stop_after = {}});
+    require(checkpoint(serial_dir) == checkpoint(parallel_dir) && parallel == serial,
+            "worker count altered the committed result");
+    verify_replay(read_run(parallel_dir), 3);
+
+    const auto interrupted_dir = scratch / "interrupted";
+    const auto prefix = start(interrupted_dir, config, {.workers = 3, .stop_after = config.batch_lifetimes});
+    const auto committed = checkpoint(interrupted_dir);
+    interrupt_before_publish(interrupted_dir);
+    require(committed == checkpoint(interrupted_dir) && read_run(interrupted_dir) == prefix,
+            "an uncommitted batch became visible");
+    const auto branch_dir = scratch / "branch";
+    const auto branch = fork_run(interrupted_dir, branch_dir);
+    require(branch.parent_crc && branch.lifetimes == prefix.lifetimes && checkpoint(interrupted_dir) == committed,
+            "fork altered its ancestor or initial outcomes");
+    const auto branch_end = resume(branch_dir, {.workers = 2, .stop_after = {}});
+    require(branch_end.lifetimes == serial.lifetimes, "fork did not replay the uninterrupted outcome");
+    const auto resumed = resume(interrupted_dir, {.workers = 5, .stop_after = {}});
+    require(committed != checkpoint(interrupted_dir) && checkpoint(interrupted_dir) == checkpoint(serial_dir) &&
+            report(resumed) == report(serial) && metrics(resumed) == metrics(serial),
+            "resume changed replay, report or work");
+    require(resume(interrupted_dir) == resumed, "resuming a completed panel created more work");
+    reject([&] { start(serial_dir, config); }, "starting over an existing run succeeded");
+
+    auto capped = config;
+    capped.max_env_steps = (config.batch_lifetimes + 2U) * config.env_steps_per_case() - 1U;
+    const auto cap_dir = scratch / "capped";
+    const auto expected_cap_dir = scratch / "expected-capped";
+    start(expected_cap_dir, capped);
+    start(cap_dir, capped, {.workers = 1, .stop_after = config.batch_lifetimes});
+    const auto cap_prefix = checkpoint(cap_dir);
+    interrupt_before_publish(cap_dir);
+    require(checkpoint(cap_dir) == cap_prefix, "interrupted budget-boundary batch became visible");
+    const auto cap_end = resume(cap_dir, {.workers = 2, .stop_after = {}});
+    require(cap_end.lifetimes.size() == config.batch_lifetimes + 1U && !fixture_passes(cap_end) &&
+            checkpoint(cap_dir) == checkpoint(expected_cap_dir),
+            "budget did not reserve the complete paired lifetime deterministically");
+    require(report(cap_end).find("budget_exhausted") != std::string::npos,
+            "report lost the budget-exhausted status");
+
+    capped.max_env_steps = 0;
+    const auto no_budget = start(scratch / "no-budget", capped);
+    require(no_budget.lifetimes.empty() && !fixture_passes(no_budget), "zero budget evaluated a lifetime");
+
+    auto damaged = checkpoint(branch_dir);
+    damaged[2] ^= 1;
+    std::ofstream(branch_dir / "checkpoint.state", std::ios::binary) << damaged;
+    reject([&] { read_run(branch_dir); }, "corrupt checkpoint loaded");
+}
+
+void calibration_contract(const fs::path& scratch) {
+    const auto manifest = scratch / "calibration.toml";
+    const auto write_manifest = [&](unsigned assessment, unsigned env_cap, unsigned syn_cap) {
+        std::ofstream out(manifest);
+        out.exceptions(std::ios::failbit | std::ios::badbit);
+        out << "seeds = [11, 22]\nhidden_sizes = [8, 16]\npopulation_sizes = [4, 8]\n"
+            << "generations = 3\ntraining_lifetimes = 1\nblocks = 2\nchoices = 8\n"
+            << "assessment_lifetimes = " << assessment << "\nmax_env_steps = " << env_cap
+            << "\nmax_syn_ops = " << syn_cap << '\n';
+        out.close();
+    };
+    write_manifest(2, 2816, 183040);
+    const auto serial = scratch / "serial";
+    const auto parallel = scratch / "parallel";
+    for (const auto& [directory, workers] : {std::pair{serial, 1U}, std::pair{parallel, 4U}}) {
+        const auto status = run_calibration(manifest, directory, workers);
+        require(status.complete == 8 && status.failed == 0 && status.budget_excluded == 0,
+                "declared calibration panel failed to complete");
+    }
+    for (const auto* file : {"registration/manifest.toml", "registration/plan.csv", "results/cases.csv",
+                             "results/generations.csv", "results/report.md"}) {
+        require(read_artifact(serial / file) == read_artifact(parallel / file),
+                "worker count changed calibration results");
+    }
+    const auto generations = read_artifact(serial / "results/generations.csv");
+    require(std::ranges::count(generations, '\n') == 25, "calibration lost generation results");
+    reject([&] { run_calibration(manifest, serial, 1); }, "calibration overwrote its registration");
+
+    write_manifest(1, 2816, 183040);
+    const auto different_assessment = scratch / "assessment";
+    require(run_calibration(manifest, different_assessment, 2).complete == 8, "shortened assessment failed");
+    require(read_artifact(different_assessment / "results/generations.csv") == generations &&
+            read_artifact(different_assessment / "results/cases.csv") != read_artifact(serial / "results/cases.csv"),
+            "assessment changes altered training or left assessment unchanged");
+
+    write_manifest(2, 256, 183040);
+    const auto env_cap = run_calibration(manifest, scratch / "env-cap", 2);
+    require(env_cap.complete == 1 && env_cap.failed == 0 && env_cap.budget_excluded == 7,
+            "environment cap did not reserve the whole registered case");
+    write_manifest(2, 2816, 10239);
+    const auto syn_cap = run_calibration(manifest, scratch / "syn-cap", 2);
+    require(syn_cap.complete == 0 && syn_cap.failed == 0 && syn_cap.budget_excluded == 8,
+            "synapse cap did not charge assessment or stop the registered prefix");
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    try {
+        require(argc == 2, "expected the public fixture manifest or --calibration");
+        const Scratch scratch;
+        if (std::string_view(argv[1]) == "--calibration") {
+            calibration_contract(scratch.path);
+            std::cout << "E02 registration, replay, assessment isolation, and budget caps passed\n";
+            return 0;
+        }
+        bandit_contract();
+        rate_contract();
+        replay_contract(load_manifest(argv[1]), scratch.path);
+        std::cout << "T02 controls, scheduler, fork, and interruption replay passed\n";
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}
