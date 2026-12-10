@@ -1,0 +1,68 @@
+"""Independent reconstruction of the E03 reset panels and observable detector."""
+
+from e03_statistics import STRIDE, mix
+
+
+ORIGINS = ("reward_modulated", "sham")
+PANELS = {"changing": 20480, "stable": 20481}
+LIFETIMES, BLOCKS, CHOICES = 64, 8, 24
+STEPS = BLOCKS * CHOICES
+
+
+def fold(word, *coordinates):
+    for coord in coordinates:
+        word = mix(word + STRIDE + coord)
+    return word
+
+
+def sign_bits(seed, panel, lifetime):
+    state = fold(mix(seed ^ 0xF6A7692EB81E4A13), PANELS[panel], lifetime)
+    for _ in range(STEPS):
+        state += STRIDE
+        yield mix(state) & 1
+
+
+def sign_fingerprint(bits):
+    word = 0
+    for bit in bits:
+        word = fold(word, bit)
+    return word
+
+
+def panel_tape(seed, panel, lifetime):
+    key = PANELS[panel]
+    mapping_key = fold(mix(seed ^ 1), key, lifetime)
+    reward_key = fold(mix(seed ^ 2), key, lifetime)
+    mappings = [fold(mapping_key, block, 0, 0, 0) & 1 if panel == "changing" else seed & 1
+                for block in range(BLOCKS)]
+    switches = [block * CHOICES for block in range(1, BLOCKS) if mappings[block] != mappings[block - 1]]
+    potentials = []
+    for step in range(STEPS):
+        block, choice = divmod(step, CHOICES)
+        reward_words = []
+        for arm in range(2):
+            attempt = 0
+            word = fold(reward_key, block, choice, attempt, arm)
+            while word == 0:
+                attempt += 1
+                word = fold(reward_key, block, choice, attempt, arm)
+            reward_words.append(word % 5 < (4 if arm == mappings[block] else 1))
+        potentials.append(reward_words)
+    return mappings, switches, potentials, sign_fingerprint(sign_bits(seed, panel, lifetime))
+
+
+def detector_state(state, symbol):
+    evidence, accepted = state
+    arm, reward = divmod(symbol, 2)
+    evidence = max(-3, min(3, evidence + (1 if arm != reward else -1)))
+    return evidence, evidence if abs(evidence) == 3 else accepted
+
+
+def observable_steps(tape, state=(0, 0)):
+    schedule = []
+    for step, symbol in enumerate(tape, 1):
+        accepted = state[1]
+        state = detector_state(state, symbol)
+        if accepted and state[1] != accepted and step < len(tape):
+            schedule.append(step)
+    return schedule

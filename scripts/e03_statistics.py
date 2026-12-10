@@ -14,14 +14,18 @@ def require(condition, description):
         raise ValueError(description)
 
 
-def rows(path):
+def iter_rows(path):
     with path.open(newline="") as stream:
         table = csv.DictReader(stream)
         fields = table.fieldnames
         require(fields is not None and len(fields) == len(set(fields)), f"invalid header in {path}")
-        result = list(table)
-    require(all(None not in row and None not in row.values() for row in result), f"malformed row in {path}")
-    return result
+        for row in table:
+            require(None not in row and None not in row.values(), f"malformed row in {path}")
+            yield row
+
+
+def rows(path):
+    return list(iter_rows(path))
 
 
 def index_rows(records, columns):

@@ -389,6 +389,25 @@ void e03_analysis_contract(const fs::path& manifest, const fs::path& scratch) {
     constexpr auto expected_rows = 8 * (1 + 64 * 5);
     require(std::ranges::count(reset_cells.str(), '\n') == expected_rows + 1,
             "reset diagnosis lost a scheduled lifetime or archive control");
+    const auto reset_path = scratch / "resets.csv";
+    std::ofstream(reset_path, std::ios::binary) << reset_cells.str();
+    std::ostringstream state_probes;
+    write_e03_switch_state(run, reset_path, state_probes, 2);
+    require(std::ranges::count(state_probes.str(), '\n') == 8 * 64 * 8 * 8 + 1,
+            "switch-state diagnosis lost an intervention or a block");
+    auto changed_resets = reset_cells.str();
+    const auto observable = changed_resets.find("\n0,53101,reward_modulated,changing,observable,0,");
+    require(observable != std::string::npos, "missing observable donor");
+    const auto tape_end = changed_resets.find('\n', observable + 1);
+    require(tape_end != std::string::npos, "missing donor feedback tape");
+    auto& last_symbol = changed_resets.at(tape_end - 1);
+    last_symbol = last_symbol == '0' ? '1' : '0';
+    const auto changed_reset_path = scratch / "changed-resets.csv";
+    std::ofstream(changed_reset_path, std::ios::binary) << changed_resets;
+    std::ostringstream rejected_state;
+    reject([&] { write_e03_switch_state(run, changed_reset_path, rejected_state, 2); },
+           "switch-state diagnosis accepted a mismatched donor tape");
+    require(rejected_state.str().empty(), "switch-state diagnosis emitted probes after a donor mismatch");
     auto changed_cross = crossed.str();
     const auto target = changed_cross.find("\n0,53101,reward_modulated,reward_modulated,changing,");
     require(target != std::string::npos, "missing archive reward control");

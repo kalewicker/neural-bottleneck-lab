@@ -112,8 +112,9 @@ struct Choice {
     bool suboptimal, reward, sign_flip;
 };
 
-Choice take_choice(RateNetwork& net, Bandit& env, Random& signs, Treatment treatment, bool learn) {
-    const auto arm = net.act(env.observation());
+Choice take_choice(RateNetwork& net, Bandit& env, Random& signs, Treatment treatment, bool learn,
+                   bool neutral_input = false) {
+    const auto arm = net.act(neutral_input ? neutral_observation : env.observation());
     const bool suboptimal = arm != env.best_arm();
     const bool reward = env.step(arm);
     // Both reward arms consume the same sign stream. Observations use the true reward.
@@ -164,9 +165,51 @@ SearchWork assessment_work(const RateNetwork& net, std::uint64_t steps, Treatmen
 
 constexpr auto reset_treatment = Treatment::reward_modulated;
 
+char feedback_symbol(const Choice& choice) {
+    constexpr std::array symbols{'0', '1', '2', '3'};
+    return symbols[2 * static_cast<std::size_t>(choice.decision.arm) + choice.reward];
+}
+
+StateProbes probe_block_start(const RateNetwork& donor_net, const Bandit& donor_env, Random donor_signs,
+                              const ResetDetector& donor_detector) {
+    StateProbes probes{};
+    const std::vector<float> zero_activations(donor_net.activations().size());
+    for (std::size_t mode = 0; mode < probes.size(); ++mode) {
+        auto net = donor_net;
+        auto env = donor_env;
+        auto signs = donor_signs;
+        auto detector = donor_detector;
+        auto& probe = probes[mode];
+        if (mode & reset_plastic) {
+            net.reset_plastic_state();
+            probe.reset_edges += net.plastic_count();
+        }
+        if (mode & clear_recurrence) {
+            net.set_activations(zero_activations);
+            probe.activation_writes = zero_activations.size();
+        }
+        // The donor's scheduled reset at the boundary has already been applied.
+        bool reset_next = false;
+        for (std::uint32_t i = 0; i < state_probe_choices; ++i) {
+            if (reset_next) {
+                net.reset_plastic_state();
+                probe.reset_edges += net.plastic_count();
+                probe.detector_reset_mask |= 1U << i;
+            }
+            const auto choice = take_choice(net, env, signs, reset_treatment, true,
+                                            i == 0 && (mode & clear_observation));
+            record_choice(probe.score, choice, state_probe_choices, false, true);
+            reset_next = detector.observe(choice.decision.arm, choice.reward);
+            probe.feedback_tape[i] = feedback_symbol(choice);
+        }
+        probe.work = assessment_work(net, state_probe_choices, reset_treatment, true);
+    }
+    return probes;
+}
+
 ResetTrial run_reset_lifetime(RateNetwork& net, const Genome& genome, BanditKey key,
                              std::optional<Arm> fixed_mapping, ResetPolicy policy,
-                             std::span<const std::uint32_t> schedule = {}) {
+                             std::span<const std::uint32_t> schedule = {}, StateBlocks* probes = nullptr) {
     net.reset_lifetime();
     Bandit env(key, reset_shape, fixed_mapping);
     auto signs = sign_stream(key.seed, key.panel, key.lifetime);
@@ -193,15 +236,16 @@ ResetTrial run_reset_lifetime(RateNetwork& net, const Genome& genome, BanditKey 
             trial.reset_steps.push_back(step);
             trial.reset_edges += net.plastic_count();
         }
+        if (probes && step % reset_shape.choices == 0) {
+            (*probes)[step / reset_shape.choices] = probe_block_start(net, env, signs, detector);
+        }
         const auto choice = take_choice(net, env, signs, reset_treatment, learns);
         record_choice(trial.score, choice, reset_shape.choices, true, learns);
-        const auto arm = choice.decision.arm;
         if (policy == ResetPolicy::observable) {
             ++trial.detector_observations;
-            reset_next = detector.observe(arm, choice.reward);
+            reset_next = detector.observe(choice.decision.arm, choice.reward);
         }
-        constexpr std::array tape_symbols{'0', '1', '2', '3'};
-        trial.feedback_tape.push_back(tape_symbols[2 * static_cast<std::size_t>(arm) + choice.reward]);
+        trial.feedback_tape.push_back(feedback_symbol(choice));
     }
     if (learns) {
         trial.score.changed_weights = changed_weights(genome, net);
@@ -440,6 +484,18 @@ std::vector<ResetLifetime> assess_resets(const Genome& genome, std::uint64_t see
         yoked = run_reset_lifetime(net, genome, key, fixed_mapping, ResetPolicy::yoked, schedule);
         yoked.yoke_offset = offset;
         yoked.schedule_draws = 1;
+    }
+    return result;
+}
+
+std::vector<StateLifetime> assess_switch_state(const Genome& genome, std::uint64_t seed, std::uint64_t panel,
+                                              std::optional<Arm> fixed_mapping) {
+    RateNetwork net(with_treatment(genome, reset_treatment));
+    std::vector<StateLifetime> result(reset_lifetimes);
+    for (std::uint32_t life = 0; life < reset_lifetimes; ++life) {
+        auto& trial = result[life];
+        trial.donor = run_reset_lifetime(net, genome, {seed, panel, life}, fixed_mapping, ResetPolicy::observable,
+                                         {}, &trial.blocks);
     }
     return result;
 }

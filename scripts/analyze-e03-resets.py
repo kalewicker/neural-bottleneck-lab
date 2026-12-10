@@ -8,16 +8,13 @@ from pathlib import Path
 from statistics import mean
 import tomllib
 
+from e03_reset_replay import BLOCKS, CHOICES, LIFETIMES, ORIGINS, PANELS, STEPS, fold, observable_steps, panel_tape
 from e03_statistics import STRIDE, index_rows, mix, percentile_bounds, pp, require, resamples, rows
 
 
-ORIGINS = ("reward_modulated", "sham")
-PANELS = {"changing": 20480, "stable": 20481}
 CONDITIONS = ("continuous", "observable", "yoked", "oracle", "frozen")
 CONTRASTS = (("observable", "yoked"), ("observable", "continuous"), ("observable", "frozen"),
              ("yoked", "continuous"), ("oracle", "continuous"))
-LIFETIMES, BLOCKS, CHOICES = 64, 8, 24
-STEPS = BLOCKS * CHOICES
 QUARTER = CHOICES // 4
 EARLY = tuple(i for i in range(STEPS) if i % CHOICES < QUARTER)
 LATE = tuple(i for i in range(STEPS) if i % CHOICES >= CHOICES - QUARTER)
@@ -25,53 +22,6 @@ KEY = ("case", "origin", "panel", "condition", "lifetime")
 CONTROL_FIELDS = ("choices", "suboptimal", "rewards", "early_choices", "early_suboptimal", "late_choices",
                   "late_suboptimal", "trajectory", "changed_weights", "sign_trajectory", "syn_ops",
                   "plastic_ops", "sign_draws")
-
-
-def fold(word, *coordinates):
-    for coord in coordinates:
-        word = mix(word + STRIDE + coord)
-    return word
-
-
-def panel_tape(seed, panel, lifetime):
-    """Recover the hidden mappings, both potential rewards, and the sign fingerprint."""
-    key = PANELS[panel]
-    mapping_key = fold(mix(seed ^ 1), key, lifetime)
-    reward_key = fold(mix(seed ^ 2), key, lifetime)
-    mappings = [fold(mapping_key, block, 0, 0, 0) & 1 if panel == "changing" else seed & 1
-                for block in range(BLOCKS)]
-    switches = [block * CHOICES for block in range(1, BLOCKS) if mappings[block] != mappings[block - 1]]
-    potentials = []
-    sign_state = fold(mix(seed ^ 0xF6A7692EB81E4A13), key, lifetime)
-    signs = 0
-    for step in range(STEPS):
-        block, choice = divmod(step, CHOICES)
-        reward_words = []
-        for arm in range(2):
-            attempt = 0
-            word = fold(reward_key, block, choice, attempt, arm)
-            while word == 0:
-                attempt += 1
-                word = fold(reward_key, block, choice, attempt, arm)
-            reward_words.append(word % 5 < (4 if arm == mappings[block] else 1))
-        potentials.append(reward_words)
-        sign_state += STRIDE
-        signs = fold(signs, mix(sign_state) & 1)
-    return mappings, switches, potentials, signs
-
-
-def observable_steps(tape):
-    evidence = 0
-    accepted = 0
-    schedule = []
-    for step, symbol in enumerate(tape, 1):
-        arm, reward = divmod(symbol, 2)
-        evidence = max(-3, min(3, evidence + (1 if arm != reward else -1)))
-        if abs(evidence) == 3:
-            if accepted == -evidence and step < STEPS:
-                schedule.append(step)
-            accepted = evidence
-    return schedule
 
 
 def rotation_offset(seed, panel, lifetime):

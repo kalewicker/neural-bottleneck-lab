@@ -56,6 +56,7 @@ using BlockDonors = std::array<BlockPanels, reward_arms.size()>;
 using BlockMatrix = std::array<BlockDonors, reward_arms.size()>;
 using ResetControls = std::array<std::array<detail::ResetTrial, panel_names.size()>, reward_arms.size()>;
 using ResetMatrix = std::array<std::array<std::vector<detail::ResetLifetime>, panel_names.size()>, reward_arms.size()>;
+using StateMatrix = std::array<std::array<std::vector<detail::StateLifetime>, panel_names.size()>, reward_arms.size()>;
 
 std::vector<std::string> csv_fields(const std::string& line) {
     std::vector<std::string> fields;
@@ -70,8 +71,8 @@ std::vector<std::string> csv_fields(const std::string& line) {
     }
 }
 
-std::vector<Row> read_table(const fs::path& file, std::size_t count) {
-    std::istringstream in(detail::read_file(file, 1024 * 1024));
+std::vector<Row> read_table(const fs::path& file, std::size_t count, std::size_t limit = 1024 * 1024) {
+    std::istringstream in(detail::read_file(file, limit));
     std::string line;
     if (!std::getline(in, line)) {
         throw std::invalid_argument("empty E03 archive table: " + file.string());
@@ -182,13 +183,19 @@ void check_control(const Score& score, const ArchivedWinner& winner, std::size_t
     }
 }
 
+std::optional<Arm> fixed_mapping(std::uint64_t seed, std::size_t panel) {
+    if (panel == changing) {
+        return {};
+    }
+    return (seed & 1U) == 0 ? Arm::left : Arm::right;
+}
+
 detail::Evaluation archived_panel(const SearchSpec& spec, std::uint32_t stable_lifetimes,
                                   std::size_t rule, std::size_t panel) {
-    const auto mapping = (spec.seed & 1U) == 0 ? Arm::left : Arm::right;
     return {
         .panel = panel == changing ? detail::assessment_panel : detail::stable_panel,
         .lifetimes = panel == changing ? spec.assessment_lifetimes : stable_lifetimes,
-        .fixed_mapping = panel == changing ? std::optional<Arm>{} : mapping,
+        .fixed_mapping = fixed_mapping(spec.seed, panel),
         .treatment = pilot_treatments[rule], .profile_blocks = true
     };
 }
@@ -244,12 +251,16 @@ CompleteArchive load_complete_archive(const fs::path& directory) {
     return {settings.stable_lifetimes, load_cases(results, settings, build)};
 }
 
+bool matches_score(const Score& score, const Row& saved) {
+    return score.tally.choices == number(saved, "choices") && score.tally.suboptimal == number(saved, "suboptimal") &&
+           score.tally.rewards == number(saved, "rewards") && score.trajectory == number(saved, "trajectory") &&
+           score.sign_trajectory == number(saved, "sign_trajectory") && score.changed_weights == number(saved, "changed_weights") &&
+           score.early.choices == number(saved, "early_choices") && score.early.suboptimal == number(saved, "early_suboptimal") &&
+           score.late.choices == number(saved, "late_choices") && score.late.suboptimal == number(saved, "late_suboptimal");
+}
+
 void check_donor(const Score& donor, const Row& saved) {
-    if (donor.tally.choices != number(saved, "choices") || donor.tally.suboptimal != number(saved, "suboptimal") ||
-        donor.tally.rewards != number(saved, "rewards") || donor.trajectory != number(saved, "trajectory") ||
-        donor.sign_trajectory != number(saved, "sign_trajectory") || donor.changed_weights != number(saved, "changed_weights") ||
-        donor.early.choices != number(saved, "early_choices") || donor.early.suboptimal != number(saved, "early_suboptimal") ||
-        donor.late.choices != number(saved, "late_choices") || donor.late.suboptimal != number(saved, "late_suboptimal")) {
+    if (!matches_score(donor, saved)) {
         throw std::runtime_error("E03 donor differs from archived crossover at case " + saved.at("case") +
                                  "/" + saved.at("origin") + "/" + saved.at("assessment_rule") + "/" + saved.at("panel"));
     }
@@ -288,12 +299,16 @@ BlockMatrix evaluate_blocks(const ArchiveCase& source, std::uint32_t stable_life
     return matrix;
 }
 
-ResetControls evaluate_reset_controls(const ArchiveCase& source, std::uint32_t stable_lifetimes, std::uint32_t id,
-                                      const std::vector<Row>& recorded) {
+void check_reset_geometry(const ArchiveCase& source, std::uint32_t stable_lifetimes) {
     if (source.spec.bandit != detail::reset_shape || source.spec.assessment_lifetimes != detail::reset_lifetimes ||
         stable_lifetimes != detail::reset_lifetimes) {
         throw std::invalid_argument("E03 reset diagnosis requires eight 24-choice blocks and 64 assessment lifetimes");
     }
+}
+
+ResetControls evaluate_reset_controls(const ArchiveCase& source, std::uint32_t stable_lifetimes, std::uint32_t id,
+                                      const std::vector<Row>& recorded) {
+    check_reset_geometry(source, stable_lifetimes);
     ResetControls controls{};
     constexpr auto rule = reward_arms.front();
     for (std::size_t o = 0; o < reward_arms.size(); ++o) {
@@ -310,15 +325,20 @@ ResetControls evaluate_reset_controls(const ArchiveCase& source, std::uint32_t s
 }
 
 ResetMatrix evaluate_resets(const ArchiveCase& source) {
-    const auto mapping = (source.spec.seed & 1U) == 0 ? Arm::left : Arm::right;
     ResetMatrix matrix{};
     for (std::size_t o = 0; o < reward_arms.size(); ++o) {
         for (std::size_t p = 0; p < panel_names.size(); ++p) {
             matrix[o][p] = detail::assess_resets(source.winners[reward_arms[o]].candidate.genome, source.spec.seed,
-                                                reset_panels[p], p == changing ? std::optional<Arm>{} : mapping);
+                                                reset_panels[p], fixed_mapping(source.spec.seed, p));
         }
     }
     return matrix;
+}
+
+void write_reset_steps(std::ostream& out, const std::vector<std::uint32_t>& steps) {
+    for (std::size_t i = 0; i < steps.size(); ++i) {
+        out << (i == 0 ? "" : "|") << steps[i];
+    }
 }
 
 void write_reset_result(std::ostream& out, const detail::ResetTrial& trial) {
@@ -330,10 +350,64 @@ void write_reset_result(std::ostream& out, const detail::ResetTrial& trial) {
         << score.sign_trajectory << ',' << work.syn_ops << ',' << work.neuron_ops << ',' << work.plastic_ops << ','
         << work.sham_draws << ',' << trial.detector_observations << ',' << trial.schedule_draws << ','
         << trial.reset_edges << ',' << trial.yoke_offset << ',';
-    for (std::size_t i = 0; i < trial.reset_steps.size(); ++i) {
-        out << (i == 0 ? "" : "|") << trial.reset_steps[i];
-    }
+    write_reset_steps(out, trial.reset_steps);
     out << ',' << trial.feedback_tape << '\n';
+}
+
+constexpr auto reset_rows_per_source = 1 + detail::reset_lifetimes * detail::reset_policy_names.size();
+
+void check_observable_donor(const detail::ResetTrial& donor, const Row& saved) {
+    const auto& work = donor.work;
+    std::ostringstream steps;
+    write_reset_steps(steps, donor.reset_steps);
+    if (!matches_score(donor.score, saved) || donor.feedback_tape != saved.at("feedback_tape") ||
+        steps.str() != saved.at("reset_steps") || work.syn_ops != number(saved, "syn_ops") ||
+        work.neuron_ops != number(saved, "neuron_ops") || work.plastic_ops != number(saved, "plastic_ops") ||
+        work.sham_draws != number(saved, "sign_draws") || donor.reset_edges != number(saved, "reset_edges") ||
+        donor.detector_observations != number(saved, "detector_observations") ||
+        number(saved, "schedule_draws") != 0 || number(saved, "yoke_offset") != 0) {
+        throw std::runtime_error("E03 switch-state donor differs from the reset archive at case " +
+                                 saved.at("case") + "/" + saved.at("origin") + "/" + saved.at("panel") +
+                                 "/" + saved.at("lifetime"));
+    }
+}
+
+StateMatrix evaluate_switch_state(const ArchiveCase& source, std::uint32_t stable_lifetimes, std::size_t id,
+                                  const std::vector<Row>& saved) {
+    check_reset_geometry(source, stable_lifetimes);
+    StateMatrix matrix{};
+    for (std::size_t o = 0; o < reward_arms.size(); ++o) {
+        const auto origin = reward_arms[o];
+        const auto& winner = source.winners[origin].candidate;
+        for (std::size_t p = 0; p < panel_names.size(); ++p) {
+            const auto offset = ((id * reward_arms.size() + o) * panel_names.size() + p) * reset_rows_per_source + 1;
+            auto& lifetimes = matrix[o][p];
+            lifetimes = detail::assess_switch_state(winner.genome, source.spec.seed, reset_panels[p],
+                                                    fixed_mapping(source.spec.seed, p));
+            for (std::size_t life = 0; life < lifetimes.size(); ++life) {
+                const auto index = offset + life * detail::reset_policy_names.size() +
+                                   static_cast<std::size_t>(detail::ResetPolicy::observable);
+                const auto& row = saved[index];
+                if (number(row, "case") != id || number(row, "seed") != source.spec.seed ||
+                    row.at("origin") != pilot_treatment_names[origin] || row.at("panel") != panel_names[p] ||
+                    row.at("condition") != "observable" || number(row, "lifetime") != life ||
+                    number(row, "winner") != winner.id) {
+                    throw std::invalid_argument("E03 switch-state donor schedule differs from the reset archive");
+                }
+                const auto& [donor, blocks] = lifetimes[life];
+                check_observable_donor(donor, row);
+                for (std::size_t block = 0; block < blocks.size(); ++block) {
+                    const auto& tape = blocks[block].front().feedback_tape;
+                    const auto retained = std::string_view(tape.data(), tape.size());
+                    if (retained != std::string_view(donor.feedback_tape).substr(block * detail::reset_shape.choices,
+                                                                               detail::state_probe_choices)) {
+                        throw std::logic_error("E03 unaltered switch-state probe diverged from its donor");
+                    }
+                }
+            }
+        }
+    }
+    return matrix;
 }
 
 } // namespace
@@ -456,6 +530,52 @@ void write_e03_resets(const fs::path& directory, const fs::path& cross_cells, st
                 }
             }
         }
+    }
+}
+
+void write_e03_switch_state(const fs::path& directory, const fs::path& reset_cells, std::ostream& out,
+                            std::uint32_t workers) {
+    detail::check_workers(workers);
+    const auto [stable_lifetimes, sources] = load_complete_archive(directory);
+    const auto count = sources.size() * reward_arms.size() * panel_names.size() * reset_rows_per_source;
+    const auto saved = read_table(reset_cells, count, count * 1024 + 4096);
+    const auto matrices = detail::evaluate_ordered(static_cast<std::uint32_t>(sources.size()), workers, [&](auto id) {
+        return evaluate_switch_state(sources[id], stable_lifetimes, id, saved);
+    });
+    out << "case,seed,origin,panel,lifetime,block,winner,intervention,choices,suboptimal,rewards,trajectory,"
+           "sign_trajectory,syn_ops,neuron_ops,plastic_ops,sign_draws,reset_edges,activation_writes,"
+           "detector_reset_mask,feedback_tape\n";
+    for (std::size_t id = 0; id < sources.size(); ++id) {
+        const auto& source = sources[id];
+        for (std::size_t o = 0; o < reward_arms.size(); ++o) {
+            const auto origin = reward_arms[o];
+            for (std::size_t p = 0; p < panel_names.size(); ++p) {
+                const auto& lifetimes = matrices[id][o][p];
+                for (std::size_t life = 0; life < lifetimes.size(); ++life) {
+                    const auto& blocks = lifetimes[life].blocks;
+                    for (std::size_t block = 0; block < blocks.size(); ++block) {
+                        for (std::size_t mode = 0; mode < detail::state_probe_names.size(); ++mode) {
+                            const auto& probe = blocks[block][mode];
+                            const auto& score = probe.score;
+                            const auto& work = probe.work;
+                            out << id << ',' << source.spec.seed << ',' << pilot_treatment_names[origin] << ','
+                                << panel_names[p] << ',' << life << ',' << block << ','
+                                << source.winners[origin].candidate.id << ',' << detail::state_probe_names[mode] << ','
+                                << score.tally.choices << ',' << score.tally.suboptimal << ',' << score.tally.rewards
+                                << ',' << score.trajectory << ',' << score.sign_trajectory << ',' << work.syn_ops
+                                << ',' << work.neuron_ops << ',' << work.plastic_ops << ',' << work.sham_draws
+                                << ',' << probe.reset_edges << ',' << probe.activation_writes << ','
+                                << probe.detector_reset_mask << ',';
+                            out.write(probe.feedback_tape.data(), static_cast<std::streamsize>(probe.feedback_tape.size()));
+                            out << '\n';
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (!out) {
+        throw std::runtime_error("could not write E03 switch-state results");
     }
 }
 

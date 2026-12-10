@@ -78,6 +78,29 @@ struct ResetTrial {
 
 using ResetLifetime = std::array<ResetTrial, reset_policy_names.size()>;
 
+inline constexpr std::uint32_t state_probe_choices = reset_shape.choices / 4;
+inline constexpr std::size_t reset_plastic = 1, clear_recurrence = 2, clear_observation = 4;
+inline constexpr std::array state_probe_names{
+    "retained", "plastic", "recurrent", "plastic_recurrent", "observation", "plastic_observation",
+    "recurrent_observation", "plastic_recurrent_observation"
+};
+
+struct StateProbe {
+    Score score;
+    SearchWork work;
+    std::uint64_t reset_edges{}, activation_writes{};
+    std::uint32_t detector_reset_mask{};
+    std::array<char, state_probe_choices> feedback_tape{};
+};
+
+using StateProbes = std::array<StateProbe, state_probe_names.size()>;
+using StateBlocks = std::array<StateProbes, reset_shape.blocks>;
+
+struct StateLifetime {
+    ResetTrial donor;
+    StateBlocks blocks;
+};
+
 struct Candidate {
     std::uint64_t id, parent;
     Genome genome;
@@ -117,6 +140,8 @@ Score evaluate_genome(const Genome& genome, const SearchSpec& spec, Evaluation e
 BlockAssessment assess_blocks(const Genome& genome, const SearchSpec& spec, Evaluation evaluation);
 std::vector<ResetLifetime> assess_resets(const Genome& genome, std::uint64_t seed, std::uint64_t panel,
                                          std::optional<Arm> fixed_mapping);
+std::vector<StateLifetime> assess_switch_state(const Genome& genome, std::uint64_t seed, std::uint64_t panel,
+                                              std::optional<Arm> fixed_mapping);
 Selection evaluate_population(const Population& population, const SearchSpec& spec,
                               Evaluation evaluation, SearchWork& work);
 void breed(Population& population, const SearchSpec& spec, const Selection& selection);
