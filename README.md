@@ -48,6 +48,14 @@ The plastic branches share a pre/post eligibility rule and the same rate, decay 
 
 The runner reloads the ancestor, every fork, and the midpoint of each branch. Verification regenerates and byte-checks the checkpoints, generation traces and reports while advancing in memory. The public readiness panel exercises those contracts on six continuation generations per arm. Population-scale treatment estimates require the separate E03 pilot. [Readiness closeout](docs/e03-readiness.md)
 
+### E03 development pilot
+
+```sh
+build/release/nbl e03-plan --manifest configs/pilot/E03-t02.toml
+```
+
+The plan command validates the full pilot reservation without evaluating a policy. The manifest fixes eight fresh ancestors, 64 genomes per population, 100 continuation generations per treatment and 64 lifetimes per assessment panel. The runner records early and late changing-context outcomes, a separate stable-context assessment, and ancestor-level paired estimates. [Pilot protocol](docs/e03-pilot.md)
+
 ## T02 task and readouts
 
 The public manifest schedules 64 paired lifetimes of eight blocks of 24 choices. Each hidden mapping is an independent pseudorandom draw. Reward probabilities are 0.8 and 0.2. A potential reward is determined by seed, panel, lifetime, block, choice, and arm. A policy's path through earlier choices therefore cannot change the reward it receives after reconverging with another policy. All neural policies receive a constant channel and a one-hot encoding of the previous action and reward. Feedback arrives after the action, and block boundaries preserve state and carry no observation cue.

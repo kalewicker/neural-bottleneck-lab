@@ -21,6 +21,7 @@ constexpr auto usage =
     "nbl report --run DIR [--format markdown|csv]\n"
     "nbl assay --suite n03\n"
     "nbl calibrate --manifest FILE --out DIR [--workers N]\n"
+    "nbl e03-plan --manifest FILE\n"
     "nbl e03 --manifest FILE --out DIR [--workers N]\n"
     "nbl verify-e03 --run DIR [--workers N]\n";
 
@@ -133,6 +134,10 @@ int run_command(std::string_view command, Args& args) {
         std::cout << "E02 " << status.complete << " complete, " << status.failed << " failed, "
                   << status.budget_excluded << " budget-excluded\n";
         return status.failed == 0 ? 0 : 1;
+    } else if (command == "e03-plan") {
+        const auto manifest = args.required("--manifest");
+        args.finish();
+        nbl::write_e03_plan(manifest, std::cout);
     } else if (command == "e03" || command == "verify-e03") {
         const auto workers = args.number("--workers").value_or(1);
         nbl::PilotStatus status{};
@@ -149,8 +154,12 @@ int run_command(std::string_view command, Args& args) {
         }
         std::cout << "E03 " << status.established << '/' << status.planned << " ancestors established, "
                   << status.complete_branches << " branches complete, " << status.failed << " failed, "
-                  << status.budget_excluded << " budget-excluded\n";
-        return status.failed == 0 ? 0 : 1;
+                  << status.budget_excluded << " budget-excluded";
+        if (status.wall_limited != 0) {
+            std::cout << ", " << status.wall_limited << " wall-limited";
+        }
+        std::cout << '\n';
+        return status.failed == 0 && status.wall_limited == 0 ? 0 : 1;
     } else {
         throw std::invalid_argument("unknown command: " + std::string(command));
     }

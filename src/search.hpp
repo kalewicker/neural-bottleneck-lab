@@ -36,11 +36,13 @@ struct Evaluation {
     std::optional<Arm> fixed_mapping{};
     Treatment treatment{Treatment::static_policy};
     bool learn{true};
+    bool profile_blocks{};
 };
 
 struct Score {
     Tally tally{};
     std::uint64_t trajectory{}, changed_weights{}, sign_trajectory{};
+    Tally early{}, late{};
 };
 
 struct Candidate {

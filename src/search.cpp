@@ -193,6 +193,17 @@ Score evaluate_genome(const Genome& genome, const SearchSpec& spec, Evaluation e
             }
             const bool signal = reward != (evaluation.treatment == Treatment::sham && flip);
             net.feedback(signal, learn);
+            if (evaluation.profile_blocks) {
+                const auto choice = result.tally.choices % spec.bandit.choices;
+                const auto quarter = spec.bandit.choices / 4;
+                auto* window = choice < quarter ? &result.early :
+                               choice >= spec.bandit.choices - quarter ? &result.late : nullptr;
+                if (window) {
+                    ++window->choices;
+                    window->rewards += static_cast<std::uint64_t>(reward);
+                    window->suboptimal += static_cast<std::uint64_t>(suboptimal);
+                }
+            }
             ++result.tally.choices;
             result.tally.rewards += static_cast<std::uint64_t>(reward);
             result.tally.suboptimal += static_cast<std::uint64_t>(suboptimal);

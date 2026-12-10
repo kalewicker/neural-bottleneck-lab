@@ -3,13 +3,15 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <iosfwd>
 
 namespace nbl {
 
 struct PilotStatus {
-    std::size_t planned{}, established{}, complete_branches{}, failed{}, budget_excluded{};
+    std::size_t planned{}, established{}, complete_branches{}, failed{}, budget_excluded{}, wall_limited{};
 };
 
+void write_e03_plan(const std::filesystem::path& manifest, std::ostream& out);
 PilotStatus run_e03(const std::filesystem::path& manifest, const std::filesystem::path& directory,
                     std::uint32_t workers);
 PilotStatus verify_e03(const std::filesystem::path& directory, std::uint32_t workers);

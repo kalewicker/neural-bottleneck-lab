@@ -3,6 +3,7 @@
 #include <charconv>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -50,6 +51,14 @@ public:
 
     template<class UInt>
     UInt number(const char* name) { return integer<UInt>(take(name)); }
+
+    template<class UInt>
+    std::optional<UInt> optional_number(const char* name) {
+        if (values_.contains(name)) {
+            return number<UInt>(name);
+        }
+        return {};
+    }
 
     template<class UInt>
     std::vector<UInt> numbers(const char* name) {

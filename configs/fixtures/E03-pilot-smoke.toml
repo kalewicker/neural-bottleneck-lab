@@ -1,0 +1,16 @@
+# Exercise the pilot assessment and analysis at its registered geometry with a short engineering horizon.
+seeds = [53101, 53102]
+hidden = 8
+population = 64
+baseline_generations = 2
+branch_generations = 2
+training_lifetimes = 4
+assessment_lifetimes = 64
+stable_assessment_lifetimes = 64
+blocks = 8
+choices = 24
+minimum_reward_ppm = 750000
+max_env_steps = 1425408
+max_syn_ops = 57016320
+max_plastic_ops = 29491200
+max_wall_seconds = 120

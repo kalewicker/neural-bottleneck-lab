@@ -1,6 +1,7 @@
 #include "nbl/calibration.hpp"
 #include "nbl/campaign.hpp"
 #include "nbl/pilot.hpp"
+#include "pilot_analysis.hpp"
 #include "nbl/rate.hpp"
 
 #include <algorithm>
@@ -318,6 +319,48 @@ void e03_contract(const fs::path& manifest, const fs::path& scratch) {
     reject([&] { verify_e03(run, 1); }, "damaged population checkpoint replayed");
 }
 
+void e03_analysis_contract(const fs::path& manifest, const fs::path& scratch) {
+    const std::array sample{0.1, 0.3};
+    const auto summary = detail::summarize_pairs(sample, 1, 1.0);
+    const auto near = [](double a, double b) { return std::abs(a - b) < 1e-12; };
+    require(summary.mean && near(*summary.mean, 0.2) && summary.median && near(*summary.median, 0.2) &&
+            summary.interval && near((*summary.interval)[0], 0.1) && near((*summary.interval)[1], 0.3) &&
+            summary.missing_bounds && near((*summary.missing_bounds)[0], -0.2) &&
+            near((*summary.missing_bounds)[1], 1.4 / 3.0), "paired estimator changed");
+    const auto missing = detail::summarize_pairs({}, 2, 0.6);
+    require(!missing.mean && !missing.interval && missing.missing_bounds &&
+            (*missing.missing_bounds)[0] == -0.6 && (*missing.missing_bounds)[1] == 0.6,
+            "missing ancestors became measured effects");
+
+    std::ostringstream plan;
+    write_e03_plan(manifest, plan);
+    require(plan.str().find("| Environment steps | 1425408 | 1425408 | 1425408 |") != std::string::npos &&
+            plan.str().find("| Plastic updates | 29491200 | 29491200 | 29491200 |") != std::string::npos,
+            "pilot planning missed fixed-context work");
+    const auto run = scratch / "smoke";
+    const auto status = run_e03(manifest, run, 2);
+    require(status.established == 2 && status.complete_branches == 8 && status.failed == 0 &&
+            status.wall_limited == 0, "pilot assessment smoke did not complete");
+    require(verify_e03(run, 1).complete_branches == 8, "pilot analysis failed replay");
+    require(read_artifact(run / "results/assessment_windows.csv").find("3072,") != std::string::npos &&
+            read_artifact(run / "results/paired_analysis.md").find("complete four-arm pairs 2") != std::string::npos,
+            "pilot scoring failed to publish its profiles and pair denominator");
+
+    auto text = read_artifact(manifest);
+    const auto field = text.find("max_wall_seconds = 120");
+    require(field != std::string::npos, "missing smoke deadline");
+    text.replace(field, std::string_view("max_wall_seconds = 120").size(), "max_wall_seconds = 0");
+    const auto stopped_manifest = scratch / "stop.toml";
+    std::ofstream(stopped_manifest) << text;
+    const auto stopped_path = scratch / "stopped";
+    const auto stopped = run_e03(stopped_manifest, stopped_path, 2);
+    require(stopped.wall_limited == 2 && stopped.established == 0 && stopped.complete_branches == 0 &&
+            stopped.failed == 0 && stopped.budget_excluded == 0, "wall limit changed the registered denominator");
+    require(read_artifact(stopped_path / "results/paired_effects.csv").find(
+                "1,53102,wall_time_limit,0,,,,") != std::string::npos, "wall stop acquired a numeric effect");
+    reject([&] { verify_e03(stopped_path, 1); }, "terminal wall stop was silently retried");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -326,6 +369,11 @@ int main(int argc, char** argv) {
         if (argc == 3 && std::string_view(argv[1]) == "--e03") {
             e03_contract(argv[2], scratch.path);
             std::cout << "E03 checkpoint ancestry, migration, continuation, and admission passed\n";
+            return 0;
+        }
+        if (argc == 3 && std::string_view(argv[1]) == "--e03-analysis") {
+            e03_analysis_contract(argv[2], scratch.path);
+            std::cout << "E03 budget, paired analysis, stability, and wall stop passed\n";
             return 0;
         }
         require(argc == 2, "expected a fixture manifest, --calibration, or --e03 MANIFEST");
