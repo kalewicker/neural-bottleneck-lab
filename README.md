@@ -62,6 +62,8 @@ The saved-winner crossover attributes a larger share of that estimated gap to th
 
 Matched block-start probes identify accumulated plastic state as the main source of the lifetime penalty. Restoring inherited weights and clearing eligibility improved optimal choices by 10.40 percentage points after switches. [Block-start diagnosis](docs/e03-block-closeout.md)
 
+Whole-lifetime resets triggered by actions and rewards improved changing-context choices by 6.80 points over continuous reward learning and trailed frozen weights by 0.67 points. The registered development screen stopped the detector at this stage. [Whole-lifetime reset diagnosis](docs/e03-reset-closeout.md)
+
 ## T02 task and readouts
 
 The public manifest schedules 64 paired lifetimes of eight blocks of 24 choices. Each hidden mapping is an independent pseudorandom draw. Reward probabilities are 0.8 and 0.2. A potential reward is determined by seed, panel, lifetime, block, choice, and arm. A policy's path through earlier choices therefore cannot change the reward it receives after reconverging with another policy. All neural policies receive a constant channel and a one-hot encoding of the previous action and reward. Feedback arrives after the action, and block boundaries preserve state and carry no observation cue.
