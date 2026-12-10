@@ -21,6 +21,7 @@ struct Rule {
     float post{};
     float offset{1.0F};
     Modulation modulation{Modulation::reward_baseline};
+    bool operator==(const Rule&) const = default;
 };
 
 struct Unit {

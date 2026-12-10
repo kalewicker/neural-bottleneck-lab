@@ -1,5 +1,6 @@
 #include "nbl/calibration.hpp"
 #include "nbl/campaign.hpp"
+#include "nbl/pilot.hpp"
 #include "nbl/rate.hpp"
 
 #include <algorithm>
@@ -271,12 +272,63 @@ void calibration_contract(const fs::path& scratch) {
             "synapse cap did not charge assessment or stop the registered prefix");
 }
 
+void e03_contract(const fs::path& manifest, const fs::path& scratch) {
+    const auto run = scratch / "e03";
+    const auto status = run_e03(manifest, run, 4);
+    require(status.planned == 4 && status.established > 0 && status.failed == 0 &&
+            status.budget_excluded == 0 && status.complete_branches == 4 * status.established,
+            "E03 lost established treatment forks or retained a failed case");
+    const auto replay = verify_e03(run, 1);
+    require(replay.complete_branches == status.complete_branches &&
+            replay.established == status.established, "E03 serial replay changed outcomes");
+    reject([&] { run_e03(manifest, run, 2); }, "E03 overwrote an existing run");
+
+    const auto original = read_artifact(manifest);
+    const auto changed = [&](std::string_view from, std::string_view to) {
+        auto text = original;
+        const auto pos = text.find(from);
+        require(pos != std::string::npos, "E03 fixture field missing");
+        text.replace(pos, from.size(), to);
+        const auto file = scratch / "alternative.toml";
+        std::ofstream out(file);
+        out.exceptions(std::ios::failbit | std::ios::badbit);
+        out << text;
+        out.close();
+        return file;
+    };
+
+    const auto cap = scratch / "e03-cap";
+    const auto capped = run_e03(changed("max_plastic_ops = 4608000", "max_plastic_ops = 1151999"), cap, 2);
+    require(capped.budget_excluded == 4 && capped.established == 0 && capped.complete_branches == 0 &&
+            !fs::exists(cap / "results/case-0"), "plastic cap admitted part of a paired case");
+    require(verify_e03(cap, 1).budget_excluded == 4, "budget-excluded rows failed replay");
+
+    const auto no_gate = scratch / "e03-gate";
+    const auto unestablished = run_e03(changed("minimum_reward_ppm = 750000", "minimum_reward_ppm = 800000"),
+                                      no_gate, 2);
+    require(unestablished.established == 0 && unestablished.failed == 0 && unestablished.budget_excluded == 0 &&
+            unestablished.complete_branches == 0 && fs::exists(no_gate / "results/case-0/ancestor.state") &&
+            !fs::exists(no_gate / "results/case-0/static"), "non-establishment launched or lost a case");
+    require(verify_e03(no_gate, 2).failed == 0, "non-establishment failed deterministic replay");
+
+    const auto path = run / "results/case-0/ancestor.state";
+    auto damaged = read_artifact(path);
+    damaged[2] ^= 1;
+    std::ofstream(path, std::ios::binary) << damaged;
+    reject([&] { verify_e03(run, 1); }, "damaged population checkpoint replayed");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     try {
-        require(argc == 2, "expected the public fixture manifest or --calibration");
         const Scratch scratch;
+        if (argc == 3 && std::string_view(argv[1]) == "--e03") {
+            e03_contract(argv[2], scratch.path);
+            std::cout << "E03 checkpoint ancestry, migration, continuation, and admission passed\n";
+            return 0;
+        }
+        require(argc == 2, "expected a fixture manifest, --calibration, or --e03 MANIFEST");
         if (std::string_view(argv[1]) == "--calibration") {
             calibration_contract(scratch.path);
             std::cout << "E02 registration, replay, assessment isolation, and budget caps passed\n";

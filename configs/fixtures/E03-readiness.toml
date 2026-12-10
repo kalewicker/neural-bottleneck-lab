@@ -1,0 +1,14 @@
+# Public engineering panel for checkpoint identity, treatment installation and paired continuation.
+seeds = [53001, 53002, 53003, 53004]
+hidden = 8
+population = 16
+baseline_generations = 8
+branch_generations = 6
+training_lifetimes = 2
+assessment_lifetimes = 8
+blocks = 4
+choices = 12
+minimum_reward_ppm = 750000
+max_env_steps = 222720
+max_syn_ops = 8908800
+max_plastic_ops = 4608000

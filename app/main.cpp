@@ -1,6 +1,7 @@
 #include "nbl/calibration.hpp"
 #include "nbl/campaign.hpp"
 #include "nbl/n03.hpp"
+#include "nbl/pilot.hpp"
 
 #include <charconv>
 #include <iostream>
@@ -19,7 +20,9 @@ constexpr auto usage =
     "nbl verify --run DIR [--workers N]\n"
     "nbl report --run DIR [--format markdown|csv]\n"
     "nbl assay --suite n03\n"
-    "nbl calibrate --manifest FILE --out DIR [--workers N]\n";
+    "nbl calibrate --manifest FILE --out DIR [--workers N]\n"
+    "nbl e03 --manifest FILE --out DIR [--workers N]\n"
+    "nbl verify-e03 --run DIR [--workers N]\n";
 
 class Args {
 public:
@@ -128,6 +131,24 @@ int run_command(std::string_view command, Args& args) {
         args.finish();
         const auto status = nbl::run_calibration(manifest, output, workers);
         std::cout << "E02 " << status.complete << " complete, " << status.failed << " failed, "
+                  << status.budget_excluded << " budget-excluded\n";
+        return status.failed == 0 ? 0 : 1;
+    } else if (command == "e03" || command == "verify-e03") {
+        const auto workers = args.number("--workers").value_or(1);
+        nbl::PilotStatus status{};
+        if (command == "e03") {
+            const auto manifest = args.required("--manifest");
+            const auto output = args.required("--out");
+            args.finish();
+            status = nbl::run_e03(manifest, output, workers);
+        } else {
+            const auto path = args.required("--run");
+            args.finish();
+            status = nbl::verify_e03(path, workers);
+            std::cout << "replay matched ";
+        }
+        std::cout << "E03 " << status.established << '/' << status.planned << " ancestors established, "
+                  << status.complete_branches << " branches complete, " << status.failed << " failed, "
                   << status.budget_excluded << " budget-excluded\n";
         return status.failed == 0 ? 0 : 1;
     } else {

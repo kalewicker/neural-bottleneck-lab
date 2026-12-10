@@ -1,8 +1,10 @@
 #pragma once
 
 #include "nbl/n02.hpp"
+#include "nbl/rate.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace nbl::detail {
@@ -14,7 +16,7 @@ struct SearchSpec {
 };
 
 struct SearchWork {
-    std::uint64_t env_steps{}, syn_ops{}, neuron_ops{};
+    std::uint64_t env_steps{}, syn_ops{}, neuron_ops{}, plastic_ops{}, sham_draws{};
     SearchWork& operator+=(const SearchWork& other);
     bool operator==(const SearchWork&) const = default;
 };
@@ -26,6 +28,47 @@ struct Generation {
     std::uint64_t trajectory;
 };
 
+enum class Treatment : std::uint32_t { static_policy, hebbian, reward_modulated, sham };
+
+struct Evaluation {
+    std::uint64_t panel;
+    std::uint32_t lifetimes;
+    std::optional<Arm> fixed_mapping{};
+    Treatment treatment{Treatment::static_policy};
+    bool learn{true};
+};
+
+struct Score {
+    Tally tally{};
+    std::uint64_t trajectory{}, changed_weights{}, sign_trajectory{};
+};
+
+struct Candidate {
+    std::uint64_t id, parent;
+    Genome genome;
+};
+
+struct Mutations {
+    std::uint32_t proposals{}, clipped{}, noops{};
+};
+
+struct Population {
+    std::uint32_t generation{};
+    std::uint64_t next_id{};
+    Mutations incoming;
+    std::vector<Candidate> candidates;
+};
+
+struct Ranked {
+    std::size_t index;
+    std::uint64_t id, reward, tie;
+};
+
+struct Selection {
+    Generation summary;
+    std::vector<Ranked> rank;
+};
+
 struct SearchTrace {
     std::vector<Generation> generations;
     Tally initial, final;
@@ -33,6 +76,12 @@ struct SearchTrace {
     SearchWork training, assessment;
 };
 
+std::uint32_t fan_in(const SearchSpec& spec);
+Population initialize_population(const SearchSpec& spec);
+Score evaluate_genome(const Genome& genome, const SearchSpec& spec, Evaluation evaluation, SearchWork& work);
+Selection evaluate_population(const Population& population, const SearchSpec& spec,
+                              Evaluation evaluation, SearchWork& work);
+void breed(Population& population, const SearchSpec& spec, const Selection& selection);
 SearchWork planned_work(const SearchSpec& spec);
 SearchTrace search(const SearchSpec& spec);
 

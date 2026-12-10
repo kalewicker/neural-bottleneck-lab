@@ -2,10 +2,10 @@
 #include "manifest.hpp"
 #include "ordered_jobs.hpp"
 #include "run_files.hpp"
+#include "state_file.hpp"
 
 #include <algorithm>
 #include <cerrno>
-#include <cstdlib>
 #include <locale>
 #include <sstream>
 #include <stdexcept>
@@ -50,17 +50,6 @@ void result_fields(Case& c, Visit visit) {
     }
     auto& w = c.work;
     visit(w.env_steps, w.syn_ops, w.neuron_ops, w.plastic_ops, w.tabular_updates, w.probe_steps);
-}
-
-std::uint32_t checksum(std::string_view bytes) {
-    auto crc = 0xffffffffU;
-    for (const char byte : bytes) {
-        crc ^= static_cast<unsigned char>(byte);
-        for (int bit = 0; bit < 8; ++bit) {
-            crc = (crc >> 1U) ^ ((0U - (crc & 1U)) & 0xedb88320U);
-        }
-    }
-    return crc ^ 0xffffffffU;
 }
 
 std::string encode_payload(const Run& run) {
@@ -116,18 +105,7 @@ void check_result(const CaseResult& result, const FixtureConfig& cfg) {
 }
 
 Run decode(const std::string& bytes) {
-    if (bytes.size() < 2 || bytes.back() != '\n') {
-        throw std::invalid_argument("truncated checkpoint");
-    }
-    const auto boundary = bytes.rfind('\n', bytes.size() - 2);
-    if (boundary == std::string::npos) {
-        throw std::invalid_argument("missing checkpoint checksum");
-    }
-    const std::string_view footer(bytes.data() + boundary + 1, bytes.size() - boundary - 2);
-    const std::string payload = bytes.substr(0, boundary + 1);
-    if (checksum(payload) != integer<std::uint32_t>(footer)) {
-        throw std::invalid_argument("checkpoint checksum mismatch");
-    }
+    const std::string payload(detail::checked_payload(bytes));
     std::istringstream in(payload);
     in.imbue(std::locale::classic());
     std::string magic, build, parent;
@@ -187,34 +165,8 @@ private:
 };
 
 void publish(const fs::path& directory, const Run& run, void (*before_publish)() = nullptr) {
-    std::string bytes = encode_payload(run);
-    bytes += std::to_string(checksum(bytes)) + '\n';
-    auto pending = (directory / "checkpoint.pending-XXXXXX").string();
-    const int fd = ::mkstemp(pending.data());
-    if (fd < 0) {
-        file_error("create checkpoint staging file");
-    }
-    std::string_view unwritten(bytes);
-    while (!unwritten.empty()) {
-        const auto count = ::write(fd, unwritten.data(), unwritten.size());
-        if (count < 0 && errno == EINTR) {
-            continue;
-        }
-        if (count <= 0) {
-            const auto error = count < 0 ? errno : EIO;
-            ::close(fd);
-            throw std::system_error(error, std::generic_category(), "write checkpoint");
-        }
-        unwritten.remove_prefix(static_cast<std::size_t>(count));
-    }
-    if (::close(fd) != 0) {
-        file_error("close checkpoint");
-    }
-    if (before_publish) {
-        before_publish();
-    }
     // All outcomes, the logical cursor, and charged work become visible in one rename.
-    fs::rename(pending, directory / checkpoint_name);
+    detail::publish_state(directory / checkpoint_name, encode_payload(run), before_publish);
 }
 
 std::vector<CaseResult> evaluate_batch(const FixtureConfig& config, std::uint32_t begin,
@@ -279,7 +231,7 @@ Run resume(const std::filesystem::path& directory, RunOptions options) {
 
 Run fork_run(const std::filesystem::path& ancestor, const std::filesystem::path& directory) {
     auto run = read_run(ancestor);
-    run.parent_crc = checksum(encode_payload(run));
+    run.parent_crc = detail::crc32(encode_payload(run));
     create_run_directory(directory);
     const WriterLock lock(directory);
     publish(directory, run);

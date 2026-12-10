@@ -1,6 +1,6 @@
 # Neural Bottleneck Laboratory
 
-The Neural Bottleneck Laboratory is a headless C++20 implementation of the T02 bandit, an N02 mechanism assay with authored recurrent and synaptic controls, and an N03 fixture for paired identity edits and zero-gated residual insertion. The E02 calibration exercises bounded evolutionary search on the same T02 runtime.
+The Neural Bottleneck Laboratory is a headless C++20 implementation of the T02 bandit, an N02 mechanism assay with authored recurrent and synaptic controls, and an N03 fixture for paired identity edits and zero-gated residual insertion. E02 calibrates bounded evolutionary search. E03 exercises generation-boundary checkpoints and matched treatment forks on the T02 runtime.
 
 ## Reproduce the fixtures
 
@@ -32,6 +32,21 @@ An offline assessor evaluates the first and final training winners on the same e
 The runner pins the manifest, build fingerprint and 24-case schedule in `registration/` before evaluation. It reserves a prefix of whole cases under both caps, including assessment. The default caps are 571,392 environment steps and 70,090,752 synapse operations. The `results/` directory publishes case outcomes, generation traces, and a report together. Failed or budget-excluded cases keep their registered rows. Timing lives in a separate file so logical results can be compared byte-for-byte across worker counts. E02 publishes a complete calibration batch, and the lifetime-level resume commands below apply to E00.
 
 The release run, worker benchmarks, and replay checks are recorded in the [E02 closeout](docs/e02-calibration.md).
+
+## E03 population checkpoint and fork readiness
+
+```sh
+build/release/nbl e03 --manifest configs/fixtures/E03-readiness.toml --out runs/e03-readiness --workers 4
+build/release/nbl verify-e03 --run runs/e03-readiness --workers 1
+```
+
+The readiness manifest fixes four seeds. Each 16-genome ancestor evolves for eight generations in a fixed hidden context and is assessed on a separate fixed-context panel. The top elite must exceed 0.75 expected reward. Cases below the gate retain all four branch rows without a branch outcome. The runner reserves the full paired case, including baseline, migration probe, continuation and assessment, before choosing any treatment outcome.
+
+The population checkpoint stores ordered genomes as exact float bits, lineage links, the next generation and ID, and logical training work. The ready population contains inherited weights. Lifetime weights, activations and eligibility reset for each rollout. Each branch pins the ancestral checkpoint CRC and fork generation. The static, Hebbian, reward-modulated and sham branches all take the same frozen migration probe before the first treatment update. Their migration trajectory fingerprints must match.
+
+The plastic branches share a pre/post eligibility rule and the same rate, decay and bounds. Hebbian modulation is constant. The reward and sham branches use the same fixed 0.5 reward baseline. Their modulator has equal magnitude for either reward. An independent, fair sign draw randomizes the sham learning signal while the true reward still reaches the observation and score. The reward and sham branches consume the same sign stream. Both assessment modes use a paired panel and the same selected genotype, with plasticity intact or disabled from lifetime start.
+
+The runner reloads the ancestor, every fork, and the midpoint of each branch. Verification regenerates and byte-checks the checkpoints, generation traces and reports while advancing in memory. The public readiness panel exercises those contracts on six continuation generations per arm. Population-scale treatment estimates require the separate E03 pilot. [Readiness closeout](docs/e03-readiness.md)
 
 ## T02 task and readouts
 

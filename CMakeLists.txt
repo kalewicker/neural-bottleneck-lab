@@ -16,11 +16,12 @@ endif()
 
 find_package(Threads REQUIRED)
 set(NBL_SOURCES src/bandit.cpp src/rate.cpp src/n02.cpp src/n03.cpp src/campaign.cpp src/report.cpp
-    src/search.cpp src/calibration.cpp)
+    src/search.cpp src/calibration.cpp src/state_file.cpp src/population_checkpoint.cpp src/pilot.cpp)
 set(NBL_BUILD_INPUTS CMakeLists.txt app/main.cpp ${NBL_SOURCES}
     include/nbl/bandit.hpp include/nbl/rate.hpp include/nbl/n02.hpp include/nbl/n03.hpp
-    include/nbl/campaign.hpp include/nbl/calibration.hpp
-    src/search.hpp src/ordered_jobs.hpp src/run_files.hpp src/manifest.hpp src/random.hpp)
+    include/nbl/campaign.hpp include/nbl/calibration.hpp include/nbl/pilot.hpp
+    src/search.hpp src/ordered_jobs.hpp src/run_files.hpp src/manifest.hpp src/random.hpp
+    src/state_file.hpp src/population_checkpoint.hpp)
 set(NBL_BUILD_KEY
     "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} ${CMAKE_SYSTEM_NAME} ${CMAKE_SYSTEM_PROCESSOR} ${CMAKE_OSX_ARCHITECTURES} ${CMAKE_OSX_SYSROOT} ${CMAKE_OSX_DEPLOYMENT_TARGET} ${CMAKE_BUILD_TYPE} ${NBL_SANITIZERS} ${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_DEBUG} ${CMAKE_CXX_FLAGS_RELEASE} ${CMAKE_CXX_FLAGS_RELWITHDEBINFO} ${CMAKE_CXX_FLAGS_MINSIZEREL}")
 foreach(input IN LISTS NBL_BUILD_INPUTS)
@@ -46,4 +47,6 @@ if(BUILD_TESTING)
     add_test(NAME nbl_fixtures COMMAND nbl_fixtures "${CMAKE_CURRENT_SOURCE_DIR}/configs/fixtures/E00.toml")
     add_test(NAME n03_paired_identity COMMAND nbl assay --suite n03)
     add_test(NAME e02_calibration_contract COMMAND nbl_fixtures --calibration)
+    add_test(NAME e03_population_contract COMMAND nbl_fixtures --e03
+        "${CMAKE_CURRENT_SOURCE_DIR}/configs/fixtures/E03-readiness.toml")
 endif()
