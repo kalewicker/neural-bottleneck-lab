@@ -3,6 +3,7 @@
 #include "manifest.hpp"
 #include "ordered_jobs.hpp"
 #include "pilot_analysis.hpp"
+#include "pilot_protocol.hpp"
 #include "population_checkpoint.hpp"
 #include "run_files.hpp"
 #include "state_file.hpp"
@@ -19,19 +20,19 @@ namespace {
 
 namespace fs = std::filesystem;
 using detail::PopulationCheckpoint;
+using detail::PilotSettings;
 using detail::SearchSpec;
 using detail::SearchWork;
 using detail::Treatment;
 using Clock = std::chrono::steady_clock;
-constexpr std::array treatments{Treatment::static_policy, Treatment::hebbian, Treatment::reward_modulated,
-                                Treatment::sham};
-constexpr std::array names{"static", "hebbian", "reward_modulated", "sham"};
+constexpr const auto& treatments = detail::pilot_treatments;
+constexpr const auto& names = detail::pilot_treatment_names;
 constexpr std::uint64_t baseline_panel = 16384;
 constexpr std::uint64_t gate_panel = 17408;
 constexpr std::uint64_t migration_panel = 17409;
 constexpr std::uint64_t branch_panel = 18432;
-constexpr std::uint64_t assessment_panel = 19456;
-constexpr std::uint64_t stable_panel = 19457;
+using detail::assessment_panel;
+using detail::stable_panel;
 
 class WallLimit final : public std::runtime_error {
 public:
@@ -43,16 +44,6 @@ void check_deadline(Clock::time_point deadline) {
         throw WallLimit{};
     }
 }
-
-struct Settings {
-    SearchSpec spec;
-    std::uint32_t baseline_generations, minimum_reward_ppm;
-    SearchWork per_case, caps;
-    std::vector<std::uint64_t> seeds;
-    std::uint32_t admitted{};
-    std::uint32_t stable_lifetimes{};
-    std::optional<std::uint32_t> wall_seconds;
-};
 
 struct Branch {
     bool complete{};
@@ -76,7 +67,7 @@ bool fits(const SearchWork& a, const SearchWork& cap) {
     return a.env_steps <= cap.env_steps && a.syn_ops <= cap.syn_ops && a.plastic_ops <= cap.plastic_ops;
 }
 
-SearchWork case_work(const Settings& s) {
+SearchWork case_work(const PilotSettings& s) {
     const auto& spec = s.spec;
     const auto ticks = std::uint64_t{spec.bandit.blocks} * spec.bandit.choices;
     const auto train = std::uint64_t{spec.population} * spec.training_lifetimes * ticks;
@@ -92,9 +83,11 @@ SearchWork case_work(const Settings& s) {
             2 * (branch_train + assessment + stable)};
 }
 
-Settings settings(const std::string& manifest) {
-    detail::Manifest fields(manifest);
-    Settings s{};
+} // namespace
+
+detail::PilotSettings detail::parse_pilot_settings(const std::string& manifest) {
+    Manifest fields(manifest);
+    PilotSettings s{};
     s.seeds = fields.numbers<std::uint64_t>("seeds");
     const std::set unique(s.seeds.begin(), s.seeds.end());
     s.baseline_generations = fields.number<std::uint32_t>("baseline_generations");
@@ -132,6 +125,8 @@ Settings settings(const std::string& manifest) {
     return s;
 }
 
+namespace {
+
 template<class Write>
 void artifact(const fs::path& file, bool verify, Write write) {
     std::ostringstream out;
@@ -151,7 +146,7 @@ void artifact(const fs::path& file, bool verify, Write write) {
     }
 }
 
-void register_run(const fs::path& directory, const std::string& manifest, const Settings& s, bool verify) {
+void register_run(const fs::path& directory, const std::string& manifest, const PilotSettings& s, bool verify) {
     const auto path = directory / (verify ? "registration" : "registration.pending");
     if (!verify) {
         fs::create_directory(path);
@@ -214,7 +209,7 @@ bool established(const Tally& gate, std::uint32_t ppm) {
     return (800000U - ppm) * gate.choices > 600000U * gate.suboptimal;
 }
 
-bool passed_gate(const Case& c, const Settings& s) {
+bool passed_gate(const Case& c, const PilotSettings& s) {
     return c.gate.tally.choices != 0 && established(c.gate.tally, s.minimum_reward_ppm);
 }
 
@@ -228,7 +223,7 @@ std::string_view branch_status(const Branch& b, const Case& c) {
     return c.status == "failed" || c.status == "wall_time_limit" ? "unstarted" : c.status;
 }
 
-Case run_case(const Settings& settings, std::uint32_t id, const fs::path& directory, bool verify,
+Case run_case(const PilotSettings& settings, std::uint32_t id, const fs::path& directory, bool verify,
               Clock::time_point deadline) {
     const auto path = directory / ("case-" + std::to_string(id));
     if (!verify) {
@@ -372,7 +367,7 @@ double improvement(const Tally& winner, const Tally& reference) {
     return static_cast<double>(better) / static_cast<double>(winner.choices);
 }
 
-void publish_pair_analysis(const fs::path& directory, const Settings& s, const std::vector<Case>& cases, bool verify) {
+void publish_pair_analysis(const fs::path& directory, const PilotSettings& s, const std::vector<Case>& cases, bool verify) {
     const Case empty{};
     std::vector<detail::PilotPair> pairs;
     for (std::size_t i = 0; i < s.seeds.size(); ++i) {
@@ -407,7 +402,7 @@ void publish_pair_analysis(const fs::path& directory, const Settings& s, const s
     });
 }
 
-PilotStatus publish(const fs::path& directory, const Settings& s, const std::vector<Case>& cases, bool verify) {
+PilotStatus publish(const fs::path& directory, const PilotSettings& s, const std::vector<Case>& cases, bool verify) {
     PilotStatus status{.planned = s.seeds.size(), .budget_excluded = s.seeds.size() - cases.size()};
     SearchWork observed{};
     artifact(directory / "cases.csv", verify, [&](auto& out) {
@@ -505,7 +500,7 @@ PilotStatus publish(const fs::path& directory, const Settings& s, const std::vec
 
 PilotStatus execute(const fs::path& directory, const std::string& manifest, std::uint32_t workers, bool verify) {
     detail::check_workers(workers);
-    const auto config = settings(manifest);
+    const auto config = detail::parse_pilot_settings(manifest);
     if (!verify) {
         detail::create_run_directory(directory);
     }
@@ -531,7 +526,7 @@ PilotStatus execute(const fs::path& directory, const std::string& manifest, std:
 } // namespace
 
 void write_e03_plan(const fs::path& manifest, std::ostream& out) {
-    const auto s = settings(detail::read_file(manifest, 16384));
+    const auto s = detail::parse_pilot_settings(detail::read_file(manifest, 16384));
     out << "# E03 plan\n\n"
         << "Planned ancestors " << s.seeds.size() << ", reserved " << s.admitted << ", planned branches "
         << s.seeds.size() * treatments.size() << ".\n\n"

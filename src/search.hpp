@@ -13,6 +13,7 @@ struct SearchSpec {
     std::uint64_t seed;
     std::uint32_t hidden, population, generations, training_lifetimes, assessment_lifetimes;
     BanditShape bandit;
+    bool operator==(const SearchSpec&) const = default;
 };
 
 struct SearchWork {

@@ -346,6 +346,21 @@ void e03_analysis_contract(const fs::path& manifest, const fs::path& scratch) {
             read_artifact(run / "results/paired_analysis.md").find("complete four-arm pairs 2") != std::string::npos,
             "pilot scoring failed to publish its profiles and pair denominator");
 
+    std::ostringstream crossed;
+    write_e03_cross(run, crossed, 2);
+    require(std::ranges::count(crossed.str(), '\n') == 65,
+            "crossed assessment lost one of the 64 scheduled cells");
+    const auto branches_path = run / "results/branches.csv";
+    auto branches = read_artifact(branches_path);
+    const auto first_row_end = branches.find('\n', branches.find('\n') + 1);
+    require(first_row_end != std::string::npos && branches[first_row_end - 1] == '0',
+            "unexpected static archive control");
+    branches[first_row_end - 1] = '1';
+    std::ofstream(branches_path, std::ios::binary) << branches;
+    std::ostringstream rejected_cross;
+    reject([&] { write_e03_cross(run, rejected_cross, 2); }, "crossed assessment accepted a mismatched control");
+    require(rejected_cross.str().empty(), "crossed assessment emitted cells after a control mismatch");
+
     auto text = read_artifact(manifest);
     const auto field = text.find("max_wall_seconds = 120");
     require(field != std::string::npos, "missing smoke deadline");

@@ -99,13 +99,11 @@ void validate_checkpoint(const PopulationCheckpoint& c) {
     }
 }
 
-} // namespace
-
-std::string encode_population(const PopulationCheckpoint& checkpoint) {
+std::string encode_for_build(const PopulationCheckpoint& checkpoint, std::string_view reference_build) {
     validate_checkpoint(checkpoint);
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out << format << '\n' << NBL_BUILD_ID << '\n';
+    out << format << '\n' << reference_build << '\n';
     const auto write = [&](const auto&... values) { ((out << values << ' '), ...); };
     spec_fields(checkpoint.spec, write);
     out << '\n';
@@ -129,13 +127,23 @@ std::string encode_population(const PopulationCheckpoint& checkpoint) {
     return out.str();
 }
 
+} // namespace
+
+std::string encode_population(const PopulationCheckpoint& checkpoint) {
+    return encode_for_build(checkpoint, NBL_BUILD_ID);
+}
+
 PopulationCheckpoint read_population(const std::filesystem::path& file) {
+    return read_population(file, NBL_BUILD_ID);
+}
+
+PopulationCheckpoint read_population(const std::filesystem::path& file, std::string_view reference_build) {
     const auto bytes = read_file(file, file_limit);
     const auto payload = checked_payload(bytes);
     std::istringstream in{std::string(payload)};
     in.imbue(std::locale::classic());
     std::string magic, build;
-    if (!(in >> magic >> build) || magic != format || build != NBL_BUILD_ID) {
+    if (!(in >> magic >> build) || magic != format || build != reference_build) {
         throw std::invalid_argument("population checkpoint version or reference build mismatch");
     }
     const auto read = [&](auto&... values) {
@@ -177,7 +185,7 @@ PopulationCheckpoint read_population(const std::filesystem::path& file) {
             genome.synapses.push_back({i, source, inputs + i / fan, std::bit_cast<float>(weight), {}});
         }
     }
-    if (encode_population(checkpoint) != payload) {
+    if (encode_for_build(checkpoint, reference_build) != payload) {
         throw std::invalid_argument("noncanonical population checkpoint");
     }
     return checkpoint;

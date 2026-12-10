@@ -15,5 +15,6 @@ void write_e03_plan(const std::filesystem::path& manifest, std::ostream& out);
 PilotStatus run_e03(const std::filesystem::path& manifest, const std::filesystem::path& directory,
                     std::uint32_t workers);
 PilotStatus verify_e03(const std::filesystem::path& directory, std::uint32_t workers);
+void write_e03_cross(const std::filesystem::path& directory, std::ostream& out, std::uint32_t workers);
 
 } // namespace nbl

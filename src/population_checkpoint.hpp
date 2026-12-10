@@ -4,6 +4,7 @@
 
 #include <filesystem>
 #include <string>
+#include <string_view>
 
 namespace nbl::detail {
 
@@ -21,6 +22,7 @@ struct PopulationCheckpoint {
 
 std::string encode_population(const PopulationCheckpoint& checkpoint);
 PopulationCheckpoint read_population(const std::filesystem::path& file);
+PopulationCheckpoint read_population(const std::filesystem::path& file, std::string_view reference_build);
 void write_population(const std::filesystem::path& file, const PopulationCheckpoint& checkpoint);
 PopulationCheckpoint fork_population(const PopulationCheckpoint& ancestor, Treatment treatment);
 
