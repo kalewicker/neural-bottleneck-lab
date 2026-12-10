@@ -50,9 +50,12 @@ using Matrix = std::array<ByRule, pilot_treatments.size()>;
 
 constexpr std::array<std::size_t, 2> reward_arms{2, 3};
 constexpr std::array feedback_names{"frozen", "reward_modulated", "sham"};
+constexpr std::array<std::uint64_t, 2> reset_panels{20480, 20481};
 using BlockPanels = std::array<detail::BlockAssessment, panel_names.size()>;
 using BlockDonors = std::array<BlockPanels, reward_arms.size()>;
 using BlockMatrix = std::array<BlockDonors, reward_arms.size()>;
+using ResetControls = std::array<std::array<detail::ResetTrial, panel_names.size()>, reward_arms.size()>;
+using ResetMatrix = std::array<std::array<std::vector<detail::ResetLifetime>, panel_names.size()>, reward_arms.size()>;
 
 std::vector<std::string> csv_fields(const std::string& line) {
     std::vector<std::string> fields;
@@ -179,8 +182,18 @@ void check_control(const Score& score, const ArchivedWinner& winner, std::size_t
     }
 }
 
+detail::Evaluation archived_panel(const SearchSpec& spec, std::uint32_t stable_lifetimes,
+                                  std::size_t rule, std::size_t panel) {
+    const auto mapping = (spec.seed & 1U) == 0 ? Arm::left : Arm::right;
+    return {
+        .panel = panel == changing ? detail::assessment_panel : detail::stable_panel,
+        .lifetimes = panel == changing ? spec.assessment_lifetimes : stable_lifetimes,
+        .fixed_mapping = panel == changing ? std::optional<Arm>{} : mapping,
+        .treatment = pilot_treatments[rule], .profile_blocks = true
+    };
+}
+
 void evaluate_matrix(const ArchiveCase& source, std::uint32_t stable_lifetimes, bool controls, Matrix& matrix) {
-    const auto mapping = (source.spec.seed & 1U) == 0 ? Arm::left : Arm::right;
     for (std::size_t i = 0; i < pilot_treatments.size(); ++i) {
         const auto& winner = source.winners[i];
         const auto& genome = winner.candidate.genome;
@@ -189,12 +202,7 @@ void evaluate_matrix(const ArchiveCase& source, std::uint32_t stable_lifetimes, 
                 if (archive_control(i, j, panel) != controls) {
                     continue;
                 }
-                const detail::Evaluation evaluation{
-                    .panel = panel == changing ? detail::assessment_panel : detail::stable_panel,
-                    .lifetimes = panel == changing ? source.spec.assessment_lifetimes : stable_lifetimes,
-                    .fixed_mapping = panel == changing ? std::optional<Arm>{} : mapping,
-                    .treatment = pilot_treatments[j], .profile_blocks = true
-                };
+                const auto evaluation = archived_panel(source.spec, stable_lifetimes, j, panel);
                 auto& cell = matrix[i][j][panel];
                 cell.score = detail::evaluate_genome(genome, source.spec, evaluation, cell.work);
                 const auto steps = std::uint64_t{evaluation.lifetimes} * source.spec.bandit.blocks *
@@ -247,9 +255,22 @@ void check_donor(const Score& donor, const Row& saved) {
     }
 }
 
+const Row& crossover_control(const std::vector<Row>& recorded, const ArchiveCase& source, std::size_t id,
+                             std::size_t origin, std::size_t rule, std::size_t panel) {
+    const auto index = ((id * pilot_treatments.size() + origin) * pilot_treatments.size() + rule) *
+                       panel_names.size() + panel;
+    const auto& saved = recorded[index];
+    if (number(saved, "case") != id || number(saved, "seed") != source.spec.seed ||
+        number(saved, "winner") != source.winners[origin].candidate.id ||
+        saved.at("origin") != pilot_treatment_names[origin] ||
+        saved.at("assessment_rule") != pilot_treatment_names[rule] || saved.at("panel") != panel_names[panel]) {
+        throw std::invalid_argument("E03 control schedule differs from archived crossover");
+    }
+    return saved;
+}
+
 BlockMatrix evaluate_blocks(const ArchiveCase& source, std::uint32_t stable_lifetimes, std::uint32_t id,
                             const std::vector<Row>& recorded) {
-    const auto mapping = (source.spec.seed & 1U) == 0 ? Arm::left : Arm::right;
     BlockMatrix matrix{};
     for (std::size_t o = 0; o < reward_arms.size(); ++o) {
         const auto origin = reward_arms[o];
@@ -257,25 +278,62 @@ BlockMatrix evaluate_blocks(const ArchiveCase& source, std::uint32_t stable_life
         for (std::size_t d = 0; d < reward_arms.size(); ++d) {
             const auto donor = reward_arms[d];
             for (std::size_t p = 0; p < panel_names.size(); ++p) {
-                const auto index = ((id * pilot_treatments.size() + origin) * pilot_treatments.size() + donor) *
-                                   panel_names.size() + p;
-                const auto& saved = recorded[index];
-                if (number(saved, "case") != id || number(saved, "seed") != source.spec.seed ||
-                    number(saved, "winner") != winner.id || saved.at("origin") != pilot_treatment_names[origin] ||
-                    saved.at("assessment_rule") != pilot_treatment_names[donor] || saved.at("panel") != panel_names[p]) {
-                    throw std::invalid_argument("E03 block donor schedule differs from archived crossover");
-                }
-                matrix[o][d][p] = detail::assess_blocks(winner.genome, source.spec, {
-                    .panel = p == changing ? detail::assessment_panel : detail::stable_panel,
-                    .lifetimes = p == changing ? source.spec.assessment_lifetimes : stable_lifetimes,
-                    .fixed_mapping = p == changing ? std::optional<Arm>{} : mapping,
-                    .treatment = pilot_treatments[donor], .profile_blocks = true
-                });
+                const auto& saved = crossover_control(recorded, source, id, origin, donor, p);
+                matrix[o][d][p] = detail::assess_blocks(winner.genome, source.spec,
+                                                       archived_panel(source.spec, stable_lifetimes, donor, p));
                 check_donor(matrix[o][d][p].donor, saved);
             }
         }
     }
     return matrix;
+}
+
+ResetControls evaluate_reset_controls(const ArchiveCase& source, std::uint32_t stable_lifetimes, std::uint32_t id,
+                                      const std::vector<Row>& recorded) {
+    if (source.spec.bandit != detail::reset_shape || source.spec.assessment_lifetimes != detail::reset_lifetimes ||
+        stable_lifetimes != detail::reset_lifetimes) {
+        throw std::invalid_argument("E03 reset diagnosis requires eight 24-choice blocks and 64 assessment lifetimes");
+    }
+    ResetControls controls{};
+    constexpr auto rule = reward_arms.front();
+    for (std::size_t o = 0; o < reward_arms.size(); ++o) {
+        const auto origin = reward_arms[o];
+        for (std::size_t p = 0; p < panel_names.size(); ++p) {
+            const auto& saved = crossover_control(recorded, source, id, origin, rule, p);
+            auto& cell = controls[o][p];
+            cell.score = detail::evaluate_genome(source.winners[origin].candidate.genome, source.spec,
+                                                 archived_panel(source.spec, stable_lifetimes, rule, p), cell.work);
+            check_donor(cell.score, saved);
+        }
+    }
+    return controls;
+}
+
+ResetMatrix evaluate_resets(const ArchiveCase& source) {
+    const auto mapping = (source.spec.seed & 1U) == 0 ? Arm::left : Arm::right;
+    ResetMatrix matrix{};
+    for (std::size_t o = 0; o < reward_arms.size(); ++o) {
+        for (std::size_t p = 0; p < panel_names.size(); ++p) {
+            matrix[o][p] = detail::assess_resets(source.winners[reward_arms[o]].candidate.genome, source.spec.seed,
+                                                reset_panels[p], p == changing ? std::optional<Arm>{} : mapping);
+        }
+    }
+    return matrix;
+}
+
+void write_reset_result(std::ostream& out, const detail::ResetTrial& trial) {
+    const auto& score = trial.score;
+    const auto& work = trial.work;
+    out << score.tally.choices << ',' << score.tally.suboptimal << ',' << score.tally.rewards << ','
+        << score.early.choices << ',' << score.early.suboptimal << ',' << score.late.choices << ','
+        << score.late.suboptimal << ',' << score.trajectory << ',' << score.changed_weights << ','
+        << score.sign_trajectory << ',' << work.syn_ops << ',' << work.neuron_ops << ',' << work.plastic_ops << ','
+        << work.sham_draws << ',' << trial.detector_observations << ',' << trial.schedule_draws << ','
+        << trial.reset_edges << ',' << trial.yoke_offset << ',';
+    for (std::size_t i = 0; i < trial.reset_steps.size(); ++i) {
+        out << (i == 0 ? "" : "|") << trial.reset_steps[i];
+    }
+    out << ',' << trial.feedback_tape << '\n';
 }
 
 } // namespace
@@ -351,6 +409,49 @@ void write_e03_blocks(const fs::path& directory, const fs::path& cross_cells, st
                                     << ',' << b.work.sham_draws << ',' << b.reset_edges << '\n';
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+void write_e03_resets(const fs::path& directory, const fs::path& cross_cells, std::ostream& out, std::uint32_t workers) {
+    detail::check_workers(workers);
+    const auto [stable_lifetimes, sources] = load_complete_archive(directory);
+    const auto saved = read_table(cross_cells, sources.size() * pilot_treatments.size() *
+                                              pilot_treatments.size() * panel_names.size());
+    const auto count = static_cast<std::uint32_t>(sources.size());
+    const auto controls = detail::evaluate_ordered(count, workers, [&](auto id) {
+        return evaluate_reset_controls(sources[id], stable_lifetimes, id, saved);
+    });
+    const auto matrices = detail::evaluate_ordered(count, workers, [&](auto id) {
+        return evaluate_resets(sources[id]);
+    });
+    out << "case,seed,origin,panel,condition,lifetime,winner,choices,suboptimal,rewards,"
+           "early_choices,early_suboptimal,late_choices,late_suboptimal,trajectory,changed_weights,sign_trajectory,"
+           "syn_ops,neuron_ops,plastic_ops,sign_draws,detector_observations,schedule_draws,reset_edges,"
+           "yoke_offset,reset_steps,feedback_tape\n";
+    for (std::size_t id = 0; id < sources.size(); ++id) {
+        for (std::size_t o = 0; o < reward_arms.size(); ++o) {
+            const auto origin = reward_arms[o];
+            for (std::size_t p = 0; p < panel_names.size(); ++p) {
+                const auto write_trial = [&](std::string_view condition, std::optional<std::uint32_t> lifetime,
+                                             const detail::ResetTrial& trial) {
+                    out << id << ',' << sources[id].spec.seed << ',' << pilot_treatment_names[origin] << ','
+                        << panel_names[p] << ',' << condition << ',';
+                    if (lifetime) {
+                        out << *lifetime;
+                    } else {
+                        out << "all";
+                    }
+                    out << ',' << sources[id].winners[origin].candidate.id << ',';
+                    write_reset_result(out, trial);
+                };
+                write_trial("archive_control", {}, controls[id][o][p]);
+                for (std::uint32_t life = 0; life < detail::reset_lifetimes; ++life) {
+                    for (std::size_t mode = 0; mode < detail::reset_policy_names.size(); ++mode) {
+                        write_trial(detail::reset_policy_names[mode], life, matrices[id][o][p][life][mode]);
                     }
                 }
             }

@@ -1,8 +1,9 @@
 #include "nbl/calibration.hpp"
 #include "nbl/campaign.hpp"
 #include "nbl/pilot.hpp"
-#include "pilot_analysis.hpp"
 #include "nbl/rate.hpp"
+#include "pilot_analysis.hpp"
+#include "reset_detector.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -35,6 +36,22 @@ void reject(Fn operation, const char* reason) {
         return;
     }
     throw std::runtime_error(reason);
+}
+
+void reset_detector_contract() {
+    detail::ResetDetector detector;
+    require(!detector.observe(Arm::left, true) && !detector.observe(Arm::right, false) &&
+            !detector.observe(Arm::left, true), "initial evidence lock reset plastic state");
+    require(!detector.observe(Arm::right, false), "repeated strong evidence reset plastic state");
+    for (int i = 0; i < 5; ++i) {
+        require(!detector.observe(Arm::left, false), "detector switched before reaching the opposite threshold");
+    }
+    require(detector.observe(Arm::right, true), "opposing evidence did not reset plastic state");
+    require(!detector.observe(Arm::right, true), "detector repeated a reset without switching");
+    for (int i = 0; i < 5; ++i) {
+        require(!detector.observe(Arm::right, false), "reverse switch bypassed the threshold");
+    }
+    require(detector.observe(Arm::left, true), "detector missed the reverse switch");
 }
 
 class Scratch {
@@ -366,6 +383,28 @@ void e03_analysis_contract(const fs::path& manifest, const fs::path& scratch) {
     write_e03_blocks(run, cross_path, blocks, 2);
     require(std::ranges::count(blocks.str(), '\n') == 289,
             "block assessment lost a scheduled context row");
+    reset_detector_contract();
+    std::ostringstream reset_cells;
+    write_e03_resets(run, cross_path, reset_cells, 2);
+    constexpr auto expected_rows = 8 * (1 + 64 * 5);
+    require(std::ranges::count(reset_cells.str(), '\n') == expected_rows + 1,
+            "reset diagnosis lost a scheduled lifetime or archive control");
+    auto changed_cross = crossed.str();
+    const auto target = changed_cross.find("\n0,53101,reward_modulated,reward_modulated,changing,");
+    require(target != std::string::npos, "missing archive reward control");
+    auto trajectory = target;
+    for (int field = 0; field < 15; ++field) {
+        trajectory = changed_cross.find(',', trajectory + 1);
+    }
+    require(trajectory != std::string::npos, "missing archive trajectory");
+    auto& last_digit = changed_cross.at(trajectory - 1);
+    last_digit = last_digit == '0' ? '1' : '0';
+    const auto changed_path = scratch / "changed-cross.csv";
+    std::ofstream(changed_path, std::ios::binary) << changed_cross;
+    std::ostringstream rejected_resets;
+    reject([&] { write_e03_resets(run, changed_path, rejected_resets, 2); },
+           "reset diagnosis accepted a mismatched archive trajectory");
+    require(rejected_resets.str().empty(), "reset diagnosis emitted cells after a control mismatch");
     const auto branches_path = run / "results/branches.csv";
     auto branches = read_artifact(branches_path);
     const auto first_row_end = branches.find('\n', branches.find('\n') + 1);

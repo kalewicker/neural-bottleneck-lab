@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace nbl::detail {
@@ -61,6 +62,22 @@ struct BlockAssessment {
     std::array<std::array<std::array<BlockTotals, block_context_names.size()>, block_feedback.size()>, 2> probes;
 };
 
+enum class ResetPolicy : std::size_t { continuous, observable, yoked, oracle, frozen };
+inline constexpr std::array reset_policy_names{"continuous", "observable", "yoked", "oracle", "frozen"};
+inline constexpr BanditShape reset_shape{8, 24};
+inline constexpr std::uint32_t reset_lifetimes = 64;
+
+struct ResetTrial {
+    Score score;
+    SearchWork work;
+    std::uint64_t reset_edges{};
+    std::uint32_t detector_observations{}, schedule_draws{}, yoke_offset{};
+    std::vector<std::uint32_t> reset_steps;
+    std::string feedback_tape;
+};
+
+using ResetLifetime = std::array<ResetTrial, reset_policy_names.size()>;
+
 struct Candidate {
     std::uint64_t id, parent;
     Genome genome;
@@ -98,6 +115,8 @@ std::uint32_t fan_in(const SearchSpec& spec);
 Population initialize_population(const SearchSpec& spec);
 Score evaluate_genome(const Genome& genome, const SearchSpec& spec, Evaluation evaluation, SearchWork& work);
 BlockAssessment assess_blocks(const Genome& genome, const SearchSpec& spec, Evaluation evaluation);
+std::vector<ResetLifetime> assess_resets(const Genome& genome, std::uint64_t seed, std::uint64_t panel,
+                                         std::optional<Arm> fixed_mapping);
 Selection evaluate_population(const Population& population, const SearchSpec& spec,
                               Evaluation evaluation, SearchWork& work);
 void breed(Population& population, const SearchSpec& spec, const Selection& selection);

@@ -21,7 +21,7 @@ set(NBL_SOURCES src/bandit.cpp src/rate.cpp src/n02.cpp src/n03.cpp src/campaign
 set(NBL_BUILD_INPUTS CMakeLists.txt app/main.cpp ${NBL_SOURCES}
     include/nbl/bandit.hpp include/nbl/rate.hpp include/nbl/n02.hpp include/nbl/n03.hpp
     include/nbl/campaign.hpp include/nbl/calibration.hpp include/nbl/pilot.hpp
-    src/search.hpp src/ordered_jobs.hpp src/run_files.hpp src/manifest.hpp src/random.hpp
+    src/search.hpp src/ordered_jobs.hpp src/run_files.hpp src/manifest.hpp src/random.hpp src/reset_detector.hpp
     src/state_file.hpp src/population_checkpoint.hpp src/pilot_analysis.hpp src/pilot_protocol.hpp)
 set(NBL_BUILD_KEY
     "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} ${CMAKE_SYSTEM_NAME} ${CMAKE_SYSTEM_PROCESSOR} ${CMAKE_OSX_ARCHITECTURES} ${CMAKE_OSX_SYSROOT} ${CMAKE_OSX_DEPLOYMENT_TARGET} ${CMAKE_BUILD_TYPE} ${NBL_SANITIZERS} ${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_DEBUG} ${CMAKE_CXX_FLAGS_RELEASE} ${CMAKE_CXX_FLAGS_RELWITHDEBINFO} ${CMAKE_CXX_FLAGS_MINSIZEREL}")

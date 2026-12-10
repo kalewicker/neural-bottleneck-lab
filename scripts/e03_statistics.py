@@ -52,9 +52,9 @@ def resamples(count):
     return [tuple(draw() for _ in range(count)) for _ in range(10000)]
 
 
-def interval(values, sample_indices):
+def percentile_bounds(values, sample_indices):
     if len(values) < 2:
-        return "—"
+        return None
     boot = sorted(mean(values[i] for i in sample) for sample in sample_indices)
 
     def percentile(q):
@@ -63,7 +63,12 @@ def interval(values, sample_indices):
         right = min(left + 1, len(boot) - 1)
         return boot[left] + (index - left) * (boot[right] - boot[left])
 
-    return f"[{pp(percentile(Fraction(1, 40)))}, {pp(percentile(Fraction(39, 40)))}]"
+    return percentile(Fraction(1, 40)), percentile(Fraction(39, 40))
+
+
+def interval(values, sample_indices):
+    bounds = percentile_bounds(values, sample_indices)
+    return f"[{pp(bounds[0])}, {pp(bounds[1])}]" if bounds else "—"
 
 
 def pp(value):
