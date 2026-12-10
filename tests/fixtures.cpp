@@ -121,6 +121,16 @@ void rate_contract() {
     learner.feedback(false);
     require(std::abs(learner.weights()[0] - (0.9 * first + 0.05 * std::tanh(-0.625) * 0.5)) < 1e-7,
             "trace, previous baseline or frozen-state semantics incorrect");
+    learner.act(std::array{1.0F});
+    reject([&] { learner.reset_plastic_state(); }, "plastic reset before feedback succeeded");
+    learner.feedback(false, false);
+    const auto carried_output = learner.output();
+    learner.reset_plastic_state();
+    require(learner.output() == carried_output && learner.weights()[0] == 0.0F,
+            "plastic reset changed activations or retained learned weights");
+    learner.act(std::array{0.0F});
+    learner.feedback(true);
+    require(learner.weights()[0] == 0.0F, "plastic reset retained the eligibility trace");
     learner.reset_lifetime();
     require(learner.weights()[0] == 0.0F, "lifetime reset retained learned weights");
     Genome invalid = fixed;
@@ -350,6 +360,12 @@ void e03_analysis_contract(const fs::path& manifest, const fs::path& scratch) {
     write_e03_cross(run, crossed, 2);
     require(std::ranges::count(crossed.str(), '\n') == 65,
             "crossed assessment lost one of the 64 scheduled cells");
+    const auto cross_path = scratch / "crossed.csv";
+    std::ofstream(cross_path, std::ios::binary) << crossed.str();
+    std::ostringstream blocks;
+    write_e03_blocks(run, cross_path, blocks, 2);
+    require(std::ranges::count(blocks.str(), '\n') == 289,
+            "block assessment lost a scheduled context row");
     const auto branches_path = run / "results/branches.csv";
     auto branches = read_artifact(branches_path);
     const auto first_row_end = branches.find('\n', branches.find('\n') + 1);

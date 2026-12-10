@@ -142,6 +142,15 @@ void RateNetwork::reset_lifetime() {
     previous_arm_ = Arm::left;
 }
 
+void RateNetwork::reset_plastic_state() {
+    require_boundary();
+    for (const auto i : plastic_edges_) {
+        weights_[i] = genome_.synapses[i].initial_weight;
+        eligibility_[i] = 0.0F;
+    }
+    reward_baseline_ = 0.5;
+}
+
 std::array<float, 2> RateNetwork::output() const {
     return {activations_[genome_.motors[0]], activations_[genome_.motors[1]]};
 }

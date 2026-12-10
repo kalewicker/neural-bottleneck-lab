@@ -48,6 +48,12 @@ using ByPanel = std::array<Cell, panel_names.size()>;
 using ByRule = std::array<ByPanel, pilot_treatments.size()>;
 using Matrix = std::array<ByRule, pilot_treatments.size()>;
 
+constexpr std::array<std::size_t, 2> reward_arms{2, 3};
+constexpr std::array feedback_names{"frozen", "reward_modulated", "sham"};
+using BlockPanels = std::array<detail::BlockAssessment, panel_names.size()>;
+using BlockDonors = std::array<BlockPanels, reward_arms.size()>;
+using BlockMatrix = std::array<BlockDonors, reward_arms.size()>;
+
 std::vector<std::string> csv_fields(const std::string& line) {
     std::vector<std::string> fields;
     std::size_t start = 0;
@@ -209,10 +215,12 @@ void evaluate_matrix(const ArchiveCase& source, std::uint32_t stable_lifetimes, 
     }
 }
 
-} // namespace
+struct CompleteArchive {
+    std::uint32_t stable_lifetimes;
+    std::vector<ArchiveCase> sources;
+};
 
-void write_e03_cross(const fs::path& directory, std::ostream& out, std::uint32_t workers) {
-    detail::check_workers(workers);
+CompleteArchive load_complete_archive(const fs::path& directory) {
     const auto registration = directory / "registration";
     const auto settings = detail::parse_pilot_settings(detail::read_file(registration / "manifest.toml", 16384));
     const auto build_line = detail::read_file(registration / "build-id.txt", 1024);
@@ -225,16 +233,65 @@ void write_e03_cross(const fs::path& directory, std::ostream& out, std::uint32_t
         fs::exists(results / "diagnostics.txt")) {
         throw std::invalid_argument("E03 cross requires a complete archived run with both assessment panels");
     }
-    const auto sources = load_cases(results, settings, build);
+    return {settings.stable_lifetimes, load_cases(results, settings, build)};
+}
+
+void check_donor(const Score& donor, const Row& saved) {
+    if (donor.tally.choices != number(saved, "choices") || donor.tally.suboptimal != number(saved, "suboptimal") ||
+        donor.tally.rewards != number(saved, "rewards") || donor.trajectory != number(saved, "trajectory") ||
+        donor.sign_trajectory != number(saved, "sign_trajectory") || donor.changed_weights != number(saved, "changed_weights") ||
+        donor.early.choices != number(saved, "early_choices") || donor.early.suboptimal != number(saved, "early_suboptimal") ||
+        donor.late.choices != number(saved, "late_choices") || donor.late.suboptimal != number(saved, "late_suboptimal")) {
+        throw std::runtime_error("E03 donor differs from archived crossover at case " + saved.at("case") +
+                                 "/" + saved.at("origin") + "/" + saved.at("assessment_rule") + "/" + saved.at("panel"));
+    }
+}
+
+BlockMatrix evaluate_blocks(const ArchiveCase& source, std::uint32_t stable_lifetimes, std::uint32_t id,
+                            const std::vector<Row>& recorded) {
+    const auto mapping = (source.spec.seed & 1U) == 0 ? Arm::left : Arm::right;
+    BlockMatrix matrix{};
+    for (std::size_t o = 0; o < reward_arms.size(); ++o) {
+        const auto origin = reward_arms[o];
+        const auto& winner = source.winners[origin].candidate;
+        for (std::size_t d = 0; d < reward_arms.size(); ++d) {
+            const auto donor = reward_arms[d];
+            for (std::size_t p = 0; p < panel_names.size(); ++p) {
+                const auto index = ((id * pilot_treatments.size() + origin) * pilot_treatments.size() + donor) *
+                                   panel_names.size() + p;
+                const auto& saved = recorded[index];
+                if (number(saved, "case") != id || number(saved, "seed") != source.spec.seed ||
+                    number(saved, "winner") != winner.id || saved.at("origin") != pilot_treatment_names[origin] ||
+                    saved.at("assessment_rule") != pilot_treatment_names[donor] || saved.at("panel") != panel_names[p]) {
+                    throw std::invalid_argument("E03 block donor schedule differs from archived crossover");
+                }
+                matrix[o][d][p] = detail::assess_blocks(winner.genome, source.spec, {
+                    .panel = p == changing ? detail::assessment_panel : detail::stable_panel,
+                    .lifetimes = p == changing ? source.spec.assessment_lifetimes : stable_lifetimes,
+                    .fixed_mapping = p == changing ? std::optional<Arm>{} : mapping,
+                    .treatment = pilot_treatments[donor], .profile_blocks = true
+                });
+                check_donor(matrix[o][d][p].donor, saved);
+            }
+        }
+    }
+    return matrix;
+}
+
+} // namespace
+
+void write_e03_cross(const fs::path& directory, std::ostream& out, std::uint32_t workers) {
+    detail::check_workers(workers);
+    const auto [stable_lifetimes, sources] = load_complete_archive(directory);
     const auto count = static_cast<std::uint32_t>(sources.size());
     const auto controls = detail::evaluate_ordered(count, workers, [&](auto id) {
         Matrix matrix{};
-        evaluate_matrix(sources[id], settings.stable_lifetimes, true, matrix);
+        evaluate_matrix(sources[id], stable_lifetimes, true, matrix);
         return matrix;
     });
     const auto crossed = detail::evaluate_ordered(count, workers, [&](auto id) {
         auto matrix = controls[id];
-        evaluate_matrix(sources[id], settings.stable_lifetimes, false, matrix);
+        evaluate_matrix(sources[id], stable_lifetimes, false, matrix);
         return matrix;
     });
 
@@ -255,6 +312,46 @@ void write_e03_cross(const fs::path& directory, std::ostream& out, std::uint32_t
                         << score.late.suboptimal << ',' << score.trajectory << ',' << score.changed_weights << ','
                         << score.sign_trajectory << ',' << work.syn_ops << ',' << work.plastic_ops << ','
                         << work.sham_draws << '\n';
+                }
+            }
+        }
+    }
+}
+
+void write_e03_blocks(const fs::path& directory, const fs::path& cross_cells, std::ostream& out, std::uint32_t workers) {
+    detail::check_workers(workers);
+    const auto [stable_lifetimes, sources] = load_complete_archive(directory);
+    const auto saved = read_table(cross_cells, sources.size() * pilot_treatments.size() *
+                                              pilot_treatments.size() * panel_names.size());
+    const auto matrices = detail::evaluate_ordered(static_cast<std::uint32_t>(sources.size()), workers, [&](auto id) {
+        return evaluate_blocks(sources[id], stable_lifetimes, id, saved);
+    });
+    out << "case,seed,origin,donor_rule,panel,winner,plastic_state,feedback,context,blocks,choices,suboptimal,"
+           "rewards,first_suboptimal,early_choices,early_suboptimal,late_choices,late_suboptimal,trajectory,"
+           "donor_trajectory,donor_sign_trajectory,syn_ops,plastic_ops,sign_draws,reset_edges\n";
+    for (std::size_t id = 0; id < sources.size(); ++id) {
+        for (std::size_t o = 0; o < reward_arms.size(); ++o) {
+            const auto origin = reward_arms[o];
+            for (std::size_t d = 0; d < reward_arms.size(); ++d) {
+                for (std::size_t p = 0; p < panel_names.size(); ++p) {
+                    const auto& assessment = matrices[id][o][d][p];
+                    for (std::size_t reset = 0; reset < assessment.probes.size(); ++reset) {
+                        for (std::size_t f = 0; f < feedback_names.size(); ++f) {
+                            for (std::size_t c = 0; c < detail::block_context_names.size(); ++c) {
+                                const auto& b = assessment.probes[reset][f][c];
+                                out << id << ',' << sources[id].spec.seed << ',' << pilot_treatment_names[origin] << ','
+                                    << pilot_treatment_names[reward_arms[d]] << ',' << panel_names[p] << ','
+                                    << sources[id].winners[origin].candidate.id << ','
+                                    << (reset == 0 ? "retained" : "reset") << ',' << feedback_names[f] << ','
+                                    << detail::block_context_names[c] << ',' << b.blocks << ',' << b.tally.choices << ','
+                                    << b.tally.suboptimal << ',' << b.tally.rewards << ',' << b.first_suboptimal << ','
+                                    << b.early.choices << ',' << b.early.suboptimal << ',' << b.late.choices << ','
+                                    << b.late.suboptimal << ',' << b.trajectory << ',' << assessment.donor.trajectory << ','
+                                    << assessment.donor.sign_trajectory << ',' << b.work.syn_ops << ',' << b.work.plastic_ops
+                                    << ',' << b.work.sham_draws << ',' << b.reset_edges << '\n';
+                            }
+                        }
+                    }
                 }
             }
         }

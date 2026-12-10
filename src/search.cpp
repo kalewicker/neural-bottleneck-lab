@@ -88,6 +88,119 @@ Genome with_treatment(Genome genome, Treatment treatment) {
     return genome;
 }
 
+bool uses_sign_draw(Treatment treatment, bool learn) {
+    return learn && (treatment == Treatment::reward_modulated || treatment == Treatment::sham);
+}
+
+Random sign_stream(std::uint64_t seed, std::uint64_t panel, std::uint32_t lifetime) {
+    auto key = mix(seed ^ 0xf6a7692eb81e4a13ULL);
+    hash_word(key, panel);
+    hash_word(key, lifetime);
+    return Random(key);
+}
+
+struct Decision {
+    Arm arm{};
+    std::array<std::uint32_t, 2> motors{};
+    bool operator==(const Decision&) const = default;
+};
+
+struct Choice {
+    Decision decision;
+    bool suboptimal, reward, sign_flip;
+};
+
+Choice take_choice(RateNetwork& net, Bandit& env, Random& signs, Treatment treatment, bool learn) {
+    const auto arm = net.act(env.observation());
+    const bool suboptimal = arm != env.best_arm();
+    const bool reward = env.step(arm);
+    // Both reward arms consume the same sign stream. Observations use the true reward.
+    const bool flip = uses_sign_draw(treatment, learn) && (signs.next() & 1U) != 0;
+    net.feedback(reward != (treatment == Treatment::sham && flip), learn);
+    const auto output = net.output();
+    return {{arm, {std::bit_cast<std::uint32_t>(output[0]), std::bit_cast<std::uint32_t>(output[1])}},
+            suboptimal, reward, flip};
+}
+
+void record_choice(Score& score, const Choice& choice, std::uint32_t block_choices, bool profile, bool draw_sign) {
+    const auto count = [&](Tally& tally) {
+        ++tally.choices;
+        tally.rewards += static_cast<std::uint64_t>(choice.reward);
+        tally.suboptimal += static_cast<std::uint64_t>(choice.suboptimal);
+    };
+    if (profile) {
+        const auto position = score.tally.choices % block_choices;
+        const auto quarter = block_choices / 4;
+        if (position < quarter) {
+            count(score.early);
+        } else if (position >= block_choices - quarter) {
+            count(score.late);
+        }
+    }
+    count(score.tally);
+    if (draw_sign) {
+        hash_word(score.sign_trajectory, static_cast<std::uint64_t>(choice.sign_flip));
+    }
+    hash_word(score.trajectory, (static_cast<std::uint64_t>(choice.decision.arm) << 1U) | choice.reward);
+    for (const auto bits : choice.decision.motors) {
+        hash_word(score.trajectory, bits);
+    }
+}
+
+std::uint64_t changed_weights(const Genome& genome, const RateNetwork& net) {
+    std::uint64_t count = 0;
+    for (std::size_t i = 0; i < genome.synapses.size(); ++i) {
+        count += net.weights()[i] != genome.synapses[i].initial_weight;
+    }
+    return count;
+}
+
+SearchWork assessment_work(const RateNetwork& net, std::uint64_t steps, Treatment treatment, bool learn) {
+    return {steps, steps * net.synapse_count(), steps * net.unit_count(),
+            learn ? steps * net.plastic_count() : 0, uses_sign_draw(treatment, learn) ? steps : 0};
+}
+
+struct BlockTrial {
+    Score score;
+    Decision first_decision;
+    bool first_suboptimal{};
+};
+
+BlockTrial run_block(RateNetwork& net, Bandit& env, Random& signs, std::uint32_t choices, Treatment treatment,
+                     Score* donor = nullptr) {
+    BlockTrial block{};
+    const bool learn = treatment != Treatment::static_policy;
+    const bool draw_sign = uses_sign_draw(treatment, learn);
+    for (std::uint32_t step = 0; step < choices; ++step) {
+        const auto choice = take_choice(net, env, signs, treatment, learn);
+        if (step == 0) {
+            block.first_decision = choice.decision;
+            block.first_suboptimal = choice.suboptimal;
+        }
+        record_choice(block.score, choice, choices, true, draw_sign);
+        if (donor) {
+            record_choice(*donor, choice, choices, true, draw_sign);
+        }
+    }
+    return block;
+}
+
+void accumulate_block(BlockTotals& totals, const BlockTrial& trial, SearchWork work, std::uint64_t reset_edges) {
+    const auto add = [](Tally& total, const Tally& part) {
+        total.choices += part.choices;
+        total.rewards += part.rewards;
+        total.suboptimal += part.suboptimal;
+    };
+    ++totals.blocks;
+    totals.first_suboptimal += trial.first_suboptimal;
+    totals.reset_edges += reset_edges;
+    totals.work += work;
+    add(totals.tally, trial.score.tally);
+    add(totals.early, trial.score.early);
+    add(totals.late, trial.score.late);
+    hash_word(totals.trajectory, trial.score.trajectory);
+}
+
 void record_candidate(std::uint64_t& hash, const Candidate& candidate, const Score& score) {
     hash_word(hash, candidate.id);
     hash_word(hash, candidate.parent);
@@ -173,54 +286,76 @@ Score evaluate_genome(const Genome& genome, const SearchSpec& spec, Evaluation e
     RateNetwork net(with_treatment(genome, evaluation.treatment));
     Score result{};
     const bool learn = evaluation.learn && net.plastic_count() != 0;
-    const bool draw_sham = learn && (evaluation.treatment == Treatment::reward_modulated ||
-                                    evaluation.treatment == Treatment::sham);
+    const bool draw_sign = uses_sign_draw(evaluation.treatment, learn);
     for (std::uint32_t lifetime = 0; lifetime < evaluation.lifetimes; ++lifetime) {
         net.reset_lifetime();
         Bandit env({spec.seed, evaluation.panel, lifetime}, spec.bandit, evaluation.fixed_mapping);
-        auto sham_key = mix(spec.seed ^ 0xf6a7692eb81e4a13ULL);
-        hash_word(sham_key, evaluation.panel);
-        hash_word(sham_key, lifetime);
-        Random sham(sham_key);
+        auto signs = sign_stream(spec.seed, evaluation.panel, lifetime);
         while (!env.done()) {
-            const auto arm = net.act(env.observation());
-            const bool suboptimal = arm != env.best_arm();
-            const bool reward = env.step(arm);
-            // Both reward arms pay for the independent sign draw. The observation always uses the true reward.
-            const bool flip = draw_sham && (sham.next() & 1U) != 0;
-            if (draw_sham) {
-                hash_word(result.sign_trajectory, static_cast<std::uint64_t>(flip));
-            }
-            const bool signal = reward != (evaluation.treatment == Treatment::sham && flip);
-            net.feedback(signal, learn);
-            if (evaluation.profile_blocks) {
-                const auto choice = result.tally.choices % spec.bandit.choices;
-                const auto quarter = spec.bandit.choices / 4;
-                auto* window = choice < quarter ? &result.early :
-                               choice >= spec.bandit.choices - quarter ? &result.late : nullptr;
-                if (window) {
-                    ++window->choices;
-                    window->rewards += static_cast<std::uint64_t>(reward);
-                    window->suboptimal += static_cast<std::uint64_t>(suboptimal);
-                }
-            }
-            ++result.tally.choices;
-            result.tally.rewards += static_cast<std::uint64_t>(reward);
-            result.tally.suboptimal += static_cast<std::uint64_t>(suboptimal);
-            hash_word(result.trajectory, (static_cast<std::uint64_t>(arm) << 1U) | reward);
-            for (const auto value : net.output()) {
-                hash_word(result.trajectory, std::bit_cast<std::uint32_t>(value));
-            }
+            const auto choice = take_choice(net, env, signs, evaluation.treatment, learn);
+            record_choice(result, choice, spec.bandit.choices, evaluation.profile_blocks, draw_sign);
         }
         if (learn) {
-            for (std::size_t i = 0; i < genome.synapses.size(); ++i) {
-                result.changed_weights += net.weights()[i] != genome.synapses[i].initial_weight;
-            }
+            result.changed_weights += changed_weights(genome, net);
         }
     }
-    const auto choices = result.tally.choices;
-    work += {choices, choices * net.synapse_count(), choices * net.unit_count(),
-             learn ? choices * net.plastic_count() : 0, draw_sham ? choices : 0};
+    work += assessment_work(net, result.tally.choices, evaluation.treatment, learn);
+    return result;
+}
+
+BlockAssessment assess_blocks(const Genome& genome, const SearchSpec& spec, Evaluation evaluation) {
+    if (!uses_sign_draw(evaluation.treatment, evaluation.learn)) {
+        throw std::invalid_argument("block assessment requires a reward or sham donor");
+    }
+    const auto donor_slot = evaluation.treatment == Treatment::reward_modulated ? 1U : 2U;
+    RateNetwork net(with_treatment(genome, evaluation.treatment));
+    BlockAssessment result{};
+    for (std::uint32_t lifetime = 0; lifetime < evaluation.lifetimes; ++lifetime) {
+        net.reset_lifetime();
+        Bandit env({spec.seed, evaluation.panel, lifetime}, spec.bandit, evaluation.fixed_mapping);
+        auto signs = sign_stream(spec.seed, evaluation.panel, lifetime);
+        auto previous = env.best_arm();
+        for (std::uint32_t block = 0; block < spec.bandit.blocks; ++block) {
+            const auto best = env.best_arm();
+            const std::size_t context = block == 0 ? 0 : best == previous ? 1 : 2;
+            previous = best;
+            std::array<std::array<BlockTrial, block_feedback.size()>, 2> trials{};
+            for (std::size_t reset = 0; reset < trials.size(); ++reset) {
+                for (std::size_t mode = 0; mode < block_feedback.size(); ++mode) {
+                    if (reset == 0 && mode == donor_slot) {
+                        continue;
+                    }
+                    auto fork_net = net;
+                    auto fork_env = env;
+                    auto fork_signs = signs;
+                    if (reset != 0) {
+                        fork_net.reset_plastic_state();
+                    }
+                    trials[reset][mode] =
+                        run_block(fork_net, fork_env, fork_signs, spec.bandit.choices, block_feedback[mode]);
+                }
+            }
+            // Only the donor continuation advances the source lifetime.
+            trials[0][donor_slot] =
+                run_block(net, env, signs, spec.bandit.choices, evaluation.treatment, &result.donor);
+            for (std::size_t reset = 0; reset < trials.size(); ++reset) {
+                for (std::size_t mode = 0; mode < block_feedback.size(); ++mode) {
+                    const auto& trial = trials[reset][mode];
+                    if (trial.first_decision != trials[reset][0].first_decision) {
+                        throw std::logic_error("block feedback affected the first decision before reward");
+                    }
+                    if (block == 0 && (trial.score.trajectory != trials[0][mode].score.trajectory ||
+                                       trial.score.sign_trajectory != trials[0][mode].score.sign_trajectory)) {
+                        throw std::logic_error("reset changed the first block of a fresh lifetime");
+                    }
+                    const auto work = assessment_work(net, spec.bandit.choices, block_feedback[mode], mode != 0);
+                    accumulate_block(result.probes[reset][mode][context], trial, work,
+                                     reset != 0 ? net.plastic_count() : 0);
+                }
+            }
+        }
+        result.donor.changed_weights += changed_weights(genome, net);
+    }
     return result;
 }
 

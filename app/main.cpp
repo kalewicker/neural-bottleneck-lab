@@ -24,7 +24,8 @@ constexpr auto usage =
     "nbl e03-plan --manifest FILE\n"
     "nbl e03 --manifest FILE --out DIR [--workers N]\n"
     "nbl verify-e03 --run DIR [--workers N]\n"
-    "nbl e03-cross --run DIR [--workers N]\n";
+    "nbl e03-cross --run DIR [--workers N]\n"
+    "nbl e03-blocks --run DIR --cross-cells FILE [--workers N]\n";
 
 class Args {
 public:
@@ -144,6 +145,12 @@ int run_command(std::string_view command, Args& args) {
         const auto workers = args.number("--workers").value_or(1);
         args.finish();
         nbl::write_e03_cross(path, std::cout, workers);
+    } else if (command == "e03-blocks") {
+        const auto path = args.required("--run");
+        const auto cells = args.required("--cross-cells");
+        const auto workers = args.number("--workers").value_or(1);
+        args.finish();
+        nbl::write_e03_blocks(path, cells, std::cout, workers);
     } else if (command == "e03" || command == "verify-e03") {
         const auto workers = args.number("--workers").value_or(1);
         nbl::PilotStatus status{};

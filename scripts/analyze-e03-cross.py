@@ -1,37 +1,16 @@
 """Check a saved-winner crossover against its E03 archive and report paired effects."""
 
 import argparse
-import csv
 from fractions import Fraction
 from pathlib import Path
 from statistics import mean
 import tomllib
 
+from e03_statistics import index_rows, interval, pp, require, resamples, rows
 
 RULES = ("static", "hebbian", "reward_modulated", "sham")
 PANELS = ("changing", "stable")
 CONTRASTS = ("Original gap", "Selected genome", "Assessment rule", "Interaction")
-
-
-def require(condition, description):
-    if not condition:
-        raise ValueError(description)
-
-
-def rows(path):
-    with path.open(newline="") as stream:
-        table = csv.DictReader(stream)
-        fields = table.fieldnames
-        require(fields is not None and len(fields) == len(set(fields)), f"invalid header in {path}")
-        result = list(table)
-    require(all(None not in row and None not in row.values() for row in result), f"malformed row in {path}")
-    return result
-
-
-def index_rows(records, columns):
-    indexed = {tuple(row[k] for k in columns): row for row in records}
-    require(len(indexed) == len(records), f"duplicate row for {columns}")
-    return indexed
 
 
 def validate(archive, cells_path):
@@ -122,42 +101,6 @@ def paired_components(outcomes, cases, reference, panel):
         require(genome + rule == rr - ss, "paired decomposition did not reconcile")
         effects.append((rr - ss, genome, rule, (rr - rs) - (sr - ss)))
     return effects
-
-
-def resamples(count):
-    mask = (1 << 64) - 1
-    state = 0x4530332D50414952
-    threshold = (1 << 64) % count
-
-    def draw():
-        nonlocal state
-        while True:
-            state = (state + 0x9E3779B97F4A7C15) & mask
-            word = ((state ^ (state >> 30)) * 0xBF58476D1CE4E5B9) & mask
-            word = ((word ^ (word >> 27)) * 0x94D049BB133111EB) & mask
-            word ^= word >> 31
-            if word >= threshold:
-                return word % count
-
-    return [tuple(draw() for _ in range(count)) for _ in range(10000)]
-
-
-def interval(values, sample_indices):
-    if len(values) < 2:
-        return "—"
-    boot = sorted(mean(values[i] for i in sample) for sample in sample_indices)
-
-    def percentile(q):
-        index = q * (len(boot) - 1)
-        left = int(index)
-        right = min(left + 1, len(boot) - 1)
-        return boot[left] + (index - left) * (boot[right] - boot[left])
-
-    return f"[{pp(percentile(Fraction(1, 40)))}, {pp(percentile(Fraction(39, 40)))}]"
-
-
-def pp(value):
-    return f"{float(value * 100):+.2f}"
 
 
 def report(archive, cells_path):

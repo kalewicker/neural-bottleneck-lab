@@ -46,6 +46,21 @@ struct Score {
     Tally early{}, late{};
 };
 
+inline constexpr std::array block_feedback{Treatment::static_policy, Treatment::reward_modulated, Treatment::sham};
+inline constexpr std::array block_context_names{"initial", "repeat", "switch"};
+
+struct BlockTotals {
+    std::uint64_t blocks{}, first_suboptimal{}, reset_edges{}, trajectory{};
+    Tally tally{}, early{}, late{};
+    SearchWork work;
+};
+
+struct BlockAssessment {
+    Score donor;
+    // Order is retained or reset plastic state, feedback rule, then block context.
+    std::array<std::array<std::array<BlockTotals, block_context_names.size()>, block_feedback.size()>, 2> probes;
+};
+
 struct Candidate {
     std::uint64_t id, parent;
     Genome genome;
@@ -82,6 +97,7 @@ struct SearchTrace {
 std::uint32_t fan_in(const SearchSpec& spec);
 Population initialize_population(const SearchSpec& spec);
 Score evaluate_genome(const Genome& genome, const SearchSpec& spec, Evaluation evaluation, SearchWork& work);
+BlockAssessment assess_blocks(const Genome& genome, const SearchSpec& spec, Evaluation evaluation);
 Selection evaluate_population(const Population& population, const SearchSpec& spec,
                               Evaluation evaluation, SearchWork& work);
 void breed(Population& population, const SearchSpec& spec, const Selection& selection);
