@@ -56,6 +56,8 @@ build/release/nbl e03-plan --manifest configs/pilot/E03-t02.toml
 
 The plan command validates the full pilot reservation without evaluating a policy. The manifest fixes eight fresh ancestors, 64 genomes per population, 100 continuation generations per treatment and 64 lifetimes per assessment panel. The runner records early and late changing-context outcomes, a separate stable-context assessment, and ancestor-level paired estimates. [Pilot protocol](docs/e03-pilot.md)
 
+The scored pilot completed all 32 branches. Reward modulation reduced optimal-arm choices by 7.40 percentage points against the matched sham across the eight ancestors. [Scored pilot closeout](docs/e03-pilot-closeout.md)
+
 ## T02 task and readouts
 
 The public manifest schedules 64 paired lifetimes of eight blocks of 24 choices. Each hidden mapping is an independent pseudorandom draw. Reward probabilities are 0.8 and 0.2. A potential reward is determined by seed, panel, lifetime, block, choice, and arm. A policy's path through earlier choices therefore cannot change the reward it receives after reconverging with another policy. All neural policies receive a constant channel and a one-hot encoding of the previous action and reward. Feedback arrives after the action, and block boundaries preserve state and carry no observation cue.
