@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nbl::detail {
@@ -121,6 +122,9 @@ struct GateRoutingLifetime {
     std::array<std::array<ReadoutTrial, gate_routing_policy_names.size()>, 2> targets;
 };
 
+inline constexpr std::array gate_localization_policy_names{"always", "all", "first_six", "outside"};
+using GateLocalizationLifetime = std::array<ReadoutTrial, gate_localization_policy_names.size()>;
+
 inline constexpr std::uint32_t state_probe_choices = reset_shape.choices / 4;
 inline constexpr std::size_t reset_plastic = 1, clear_recurrence = 2, clear_observation = 4;
 inline constexpr std::array state_probe_names{
@@ -197,6 +201,8 @@ std::vector<GateTransferLifetime> assess_gate_transfer(const Genome& genome, std
 std::vector<GateRoutingLifetime> assess_gate_routing(const Genome& genome, std::uint64_t seed,
                                                     std::uint64_t donor_panel, Arm donor_arm,
                                                     const std::array<std::uint64_t, 2>& target_panels);
+GateLocalizationLifetime assess_gate_localization(const Genome& genome, BanditKey key, float gain,
+                                                 std::string_view conflict, std::string_view switch_window);
 std::vector<StateLifetime> assess_switch_state(const Genome& genome, std::uint64_t seed, std::uint64_t panel,
                                               std::optional<Arm> fixed_mapping);
 Selection evaluate_population(const Population& population, const SearchSpec& spec,

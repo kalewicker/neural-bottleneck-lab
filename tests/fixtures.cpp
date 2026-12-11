@@ -448,6 +448,27 @@ void e03_analysis_contract(const fs::path& manifest, const fs::path& scratch) {
     require(std::ranges::count(gate_routing.str(), '\n') == 4 * 64 * (1 + 2 * 6) + 1 &&
             gate_routing.str().find("muted_choices,conflict_checks,schedule_draws,mute_offset,mute_tape\n")
                 != std::string::npos, "gate routing lost a lifetime or its mute schedule");
+    const auto routing_path = scratch / "gate-routing.csv";
+    std::ofstream(routing_path, std::ios::binary) << gate_routing.str();
+    std::ostringstream localization;
+    write_e03_gate_localization(run, routing_path, localization, 2);
+    require(std::ranges::count(localization.str(), '\n') == 4 * 64 * 4 + 1 &&
+            localization.str().find(",changing,first_six,") != std::string::npos &&
+            localization.str().find(",changing,outside,") != std::string::npos,
+            "gate localization lost an archived replay or mask partition");
+    auto changed_routing = gate_routing.str();
+    const auto archived_conflict = changed_routing.find("\n0,53101,reward_modulated,changing,conflict,0,");
+    require(archived_conflict != std::string::npos, "missing archived conflict row");
+    const auto conflict_end = changed_routing.find('\n', archived_conflict + 1);
+    require(conflict_end != std::string::npos && conflict_end > archived_conflict + 1,
+            "missing archived conflict mask");
+    changed_routing[conflict_end - 1] = '2';
+    const auto changed_routing_path = scratch / "changed-gate-routing.csv";
+    std::ofstream(changed_routing_path, std::ios::binary) << changed_routing;
+    std::ostringstream rejected_localization;
+    reject([&] { write_e03_gate_localization(run, changed_routing_path, rejected_localization, 2); },
+           "gate localization accepted an invalid archived mute mask");
+    require(rejected_localization.str().empty(), "gate localization emitted outcomes after an invalid mask");
     auto changed_readout = evidence_readout.str();
     const auto donor = changed_readout.find("\n0,53101,reward_modulated,stable,reward,0,");
     require(donor != std::string::npos, "missing archived reward gate donor");

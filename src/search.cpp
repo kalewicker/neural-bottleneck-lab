@@ -786,6 +786,30 @@ std::vector<GateRoutingLifetime> assess_gate_routing(const Genome& genome, std::
     return result;
 }
 
+GateLocalizationLifetime assess_gate_localization(const Genome& genome, BanditKey key, float gain,
+                                                 std::string_view conflict, std::string_view switch_window) {
+    constexpr auto frozen = Treatment::static_policy;
+    constexpr auto choices = reset_shape.blocks * reset_shape.choices;
+    if (conflict.size() != choices || switch_window.size() != choices ||
+        conflict.find_first_not_of("01") != std::string_view::npos ||
+        switch_window.find_first_not_of("01") != std::string_view::npos) {
+        throw std::invalid_argument("invalid E03 archived gate mask");
+    }
+    std::string early(choices, '0'), outside(choices, '0');
+    for (std::size_t step = 0; step < choices; ++step) {
+        auto& tape = switch_window[step] == '1' ? early : outside;
+        tape[step] = conflict[step];
+    }
+    const auto transferred = add_evidence_readout(genome, gain);
+    RateNetwork net(transferred);
+    return {
+        run_readout_lifetime(net, transferred, key, {}, frozen),
+        run_readout_lifetime(net, transferred, key, {}, frozen, true, {GateMask::scheduled, conflict}),
+        run_readout_lifetime(net, transferred, key, {}, frozen, true, {GateMask::scheduled, early}),
+        run_readout_lifetime(net, transferred, key, {}, frozen, true, {GateMask::scheduled, outside}),
+    };
+}
+
 std::vector<ResetTimingLifetime> assess_reset_timing(const Genome& genome, std::uint64_t seed, std::uint64_t panel,
                                                      std::optional<Arm> fixed_mapping) {
     RateNetwork net(with_treatment(genome, reset_treatment));

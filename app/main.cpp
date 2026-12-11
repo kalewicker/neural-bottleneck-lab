@@ -32,6 +32,7 @@ constexpr auto usage =
     "nbl e03-evidence-readout --run DIR --attenuation-cells FILE [--workers N]\n"
     "nbl e03-gate-transfer --run DIR --readout-cells FILE [--workers N]\n"
     "nbl e03-gate-routing --run DIR --readout-cells FILE [--workers N]\n"
+    "nbl e03-gate-localization --run DIR --routing-cells FILE [--workers N]\n"
     "nbl e03-reset-timing --run DIR --recurrence-cells FILE [--workers N]\n"
     "nbl e03-switch-state --run DIR --reset-cells FILE [--workers N]\n";
 
@@ -184,6 +185,12 @@ int run_command(std::string_view command, Args& args) {
         args.finish();
         const auto write = command == "e03-gate-transfer" ? nbl::write_e03_gate_transfer : nbl::write_e03_gate_routing;
         write(path, cells, std::cout, workers);
+    } else if (command == "e03-gate-localization") {
+        const auto path = args.required("--run");
+        const auto cells = args.required("--routing-cells");
+        const auto workers = args.number("--workers").value_or(1);
+        args.finish();
+        nbl::write_e03_gate_localization(path, cells, std::cout, workers);
     } else if (command == "e03-reset-timing") {
         const auto path = args.required("--run");
         const auto cells = args.required("--recurrence-cells");

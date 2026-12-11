@@ -30,6 +30,8 @@ void write_e03_gate_transfer(const std::filesystem::path& directory, const std::
                              std::ostream& out, std::uint32_t workers);
 void write_e03_gate_routing(const std::filesystem::path& directory, const std::filesystem::path& readout_cells,
                             std::ostream& out, std::uint32_t workers);
+void write_e03_gate_localization(const std::filesystem::path& directory, const std::filesystem::path& routing_cells,
+                                 std::ostream& out, std::uint32_t workers);
 void write_e03_reset_timing(const std::filesystem::path& directory, const std::filesystem::path& recurrence_cells,
                             std::ostream& out, std::uint32_t workers);
 void write_e03_switch_state(const std::filesystem::path& directory, const std::filesystem::path& reset_cells,
