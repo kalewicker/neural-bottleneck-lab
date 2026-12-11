@@ -78,6 +78,8 @@ An added connection learned to read an authored recurrent evidence unit and impr
 
 Transferring the learned weight into fresh lifetimes gained 5.86 points over sham transfer and 4.79 points over a frozen zero gate. The latter was just below the registered five-point margin. [Learned gate transfer](docs/e03-gate-transfer-closeout.md)
 
+Muting the transferred weight on feedback conflict gained 15.29 points over always-on and 10.16 points over the shifted mute schedule in the first six choices after a switch. Its full-lifetime gain over the zero gate was 2.85 points, below the five-point margin. [Transferred gate routing](docs/e03-gate-routing-closeout.md)
+
 ## T02 task and readouts
 
 The public manifest schedules 64 paired lifetimes of eight blocks of 24 choices. Each hidden mapping is an independent pseudorandom draw. Reward probabilities are 0.8 and 0.2. A potential reward is determined by seed, panel, lifetime, block, choice, and arm. A policy's path through earlier choices therefore cannot change the reward it receives after reconverging with another policy. All neural policies receive a constant channel and a one-hot encoding of the previous action and reward. Feedback arrives after the action, and block boundaries preserve state and carry no observation cue.
