@@ -52,6 +52,7 @@ constexpr std::array<std::size_t, 2> reward_arms{2, 3};
 constexpr std::array feedback_names{"frozen", "reward_modulated", "sham"};
 constexpr std::array<std::uint64_t, 2> reset_panels{20480, 20481};
 constexpr std::array<std::uint64_t, 2> recurrence_panels{21504, 21505};
+constexpr std::array<std::uint64_t, 2> attenuation_panels{22528, 22529};
 using BlockPanels = std::array<detail::BlockAssessment, panel_names.size()>;
 using BlockDonors = std::array<BlockPanels, reward_arms.size()>;
 using BlockMatrix = std::array<BlockDonors, reward_arms.size()>;
@@ -331,18 +332,23 @@ void write_reset_steps(std::ostream& out, const std::vector<std::uint32_t>& step
     }
 }
 
-void write_reset_header(std::ostream& out, bool log_activations) {
+enum class ResetLog { plastic, activations, attenuation };
+
+void write_reset_header(std::ostream& out, ResetLog log) {
     out << "case,seed,origin,panel,condition,lifetime,winner,choices,suboptimal,rewards,"
            "early_choices,early_suboptimal,late_choices,late_suboptimal,trajectory,changed_weights,sign_trajectory,"
            "syn_ops,neuron_ops,plastic_ops,sign_draws,detector_observations,schedule_draws,reset_edges,"
            "yoke_offset,reset_steps,feedback_tape";
-    if (log_activations) {
+    if (log != ResetLog::plastic) {
         out << ",activation_writes";
+    }
+    if (log == ResetLog::attenuation) {
+        out << ",attenuation_ops,attenuation_tape";
     }
     out << '\n';
 }
 
-void write_reset_result(std::ostream& out, const detail::ResetTrial& trial, bool log_activations) {
+void write_reset_result(std::ostream& out, const detail::ResetTrial& trial, ResetLog log) {
     const auto& score = trial.score;
     const auto& work = trial.work;
     out << score.tally.choices << ',' << score.tally.suboptimal << ',' << score.tally.rewards << ','
@@ -353,8 +359,11 @@ void write_reset_result(std::ostream& out, const detail::ResetTrial& trial, bool
         << trial.reset_edges << ',' << trial.yoke_offset << ',';
     write_reset_steps(out, trial.reset_steps);
     out << ',' << trial.feedback_tape;
-    if (log_activations) {
+    if (log != ResetLog::plastic) {
         out << ',' << trial.activation_writes;
+    }
+    if (log == ResetLog::attenuation) {
+        out << ',' << trial.attenuation_ops << ',' << trial.attenuation_tape;
     }
     out << '\n';
 }
@@ -536,7 +545,7 @@ namespace {
 template<std::size_t N, class Assess>
 void write_reset_matrix(const fs::path& directory, const fs::path& cross_cells, std::ostream& out,
                         std::uint32_t workers, const std::array<std::uint64_t, panel_names.size()>& panels,
-                        const std::array<const char*, N>& conditions, Assess assess, bool log_activations) {
+                        const std::array<const char*, N>& conditions, Assess assess, ResetLog log) {
     detail::check_workers(workers);
     const auto [stable_lifetimes, sources] = load_complete_archive(directory);
     const auto saved = read_table(cross_cells, sources.size() * pilot_treatments.size() *
@@ -557,7 +566,7 @@ void write_reset_matrix(const fs::path& directory, const fs::path& cross_cells, 
         }
         return matrix;
     });
-    write_reset_header(out, log_activations);
+    write_reset_header(out, log);
     for (std::size_t id = 0; id < sources.size(); ++id) {
         for (std::size_t o = 0; o < reward_arms.size(); ++o) {
             const auto origin = reward_arms[o];
@@ -572,7 +581,7 @@ void write_reset_matrix(const fs::path& directory, const fs::path& cross_cells, 
                         out << "all";
                     }
                     out << ',' << sources[id].winners[origin].candidate.id << ',';
-                    write_reset_result(out, trial, log_activations);
+                    write_reset_result(out, trial, log);
                 };
                 write_trial("archive_control", {}, controls[id][o][p]);
                 for (std::uint32_t life = 0; life < detail::reset_lifetimes; ++life) {
@@ -592,13 +601,19 @@ void write_reset_matrix(const fs::path& directory, const fs::path& cross_cells, 
 
 void write_e03_resets(const fs::path& directory, const fs::path& cross_cells, std::ostream& out, std::uint32_t workers) {
     write_reset_matrix(directory, cross_cells, out, workers, reset_panels, detail::reset_policy_names,
-                       detail::assess_resets, false);
+                       detail::assess_resets, ResetLog::plastic);
 }
 
 void write_e03_recurrence(const fs::path& directory, const fs::path& cross_cells, std::ostream& out,
                           std::uint32_t workers) {
     write_reset_matrix(directory, cross_cells, out, workers, recurrence_panels, detail::recurrence_policy_names,
-                       detail::assess_recurrence, true);
+                       detail::assess_recurrence, ResetLog::activations);
+}
+
+void write_e03_attenuation(const fs::path& directory, const fs::path& cross_cells, std::ostream& out,
+                           std::uint32_t workers) {
+    write_reset_matrix(directory, cross_cells, out, workers, attenuation_panels, detail::attenuation_policy_names,
+                       detail::assess_attenuation, ResetLog::attenuation);
 }
 
 void write_e03_reset_timing(const fs::path& directory, const fs::path& recurrence_cells, std::ostream& out,
@@ -610,7 +625,7 @@ void write_e03_reset_timing(const fs::path& directory, const fs::path& recurrenc
     const auto matrices = detail::evaluate_ordered(static_cast<std::uint32_t>(sources.size()), workers, [&](auto id) {
         return evaluate_reset_timing(sources[id], stable_lifetimes, id, saved);
     });
-    write_reset_header(out, true);
+    write_reset_header(out, ResetLog::activations);
     for (std::size_t id = 0; id < sources.size(); ++id) {
         const auto& source = sources[id];
         for (std::size_t o = 0; o < reward_arms.size(); ++o) {
@@ -622,7 +637,7 @@ void write_e03_reset_timing(const fs::path& directory, const fs::path& recurrenc
                         out << id << ',' << source.spec.seed << ',' << pilot_treatment_names[origin] << ','
                             << panel_names[p] << ',' << detail::timing_policy_names[mode] << ',' << life << ','
                             << source.winners[origin].candidate.id << ',';
-                        write_reset_result(out, lifetimes[life][mode], true);
+                        write_reset_result(out, lifetimes[life][mode], ResetLog::activations);
                     }
                 }
             }

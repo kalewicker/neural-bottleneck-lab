@@ -22,6 +22,8 @@ void write_e03_resets(const std::filesystem::path& directory, const std::filesys
                       std::ostream& out, std::uint32_t workers);
 void write_e03_recurrence(const std::filesystem::path& directory, const std::filesystem::path& cross_cells,
                           std::ostream& out, std::uint32_t workers);
+void write_e03_attenuation(const std::filesystem::path& directory, const std::filesystem::path& cross_cells,
+                           std::ostream& out, std::uint32_t workers);
 void write_e03_reset_timing(const std::filesystem::path& directory, const std::filesystem::path& recurrence_cells,
                             std::ostream& out, std::uint32_t workers);
 void write_e03_switch_state(const std::filesystem::path& directory, const std::filesystem::path& reset_cells,

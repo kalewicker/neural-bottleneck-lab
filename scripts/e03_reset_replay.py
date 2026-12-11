@@ -6,6 +6,7 @@ from e03_statistics import STRIDE, mix
 ORIGINS = ("reward_modulated", "sham")
 PANELS = {"changing": 20480, "stable": 20481}
 RECURRENCE_PANELS = {"changing": 21504, "stable": 21505}
+ATTENUATION_PANELS = {"changing": 22528, "stable": 22529}
 LIFETIMES, BLOCKS, CHOICES = 64, 8, 24
 STEPS = BLOCKS * CHOICES
 
@@ -84,3 +85,14 @@ def uncertainty_steps(tape):
             if step < len(tape):
                 schedule.append(step)
     return schedule
+
+
+def attenuation_tape(outcomes, reset_steps):
+    gains = []
+    resets = set(reset_steps)
+    state = (0, 0)
+    for step, symbol in enumerate(outcomes):
+        evidence, accepted = state
+        gains.append(str(abs(evidence) if accepted and step not in resets else 3))
+        state = detector_state(state, symbol)
+    return "".join(gains)

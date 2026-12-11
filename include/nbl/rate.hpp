@@ -54,6 +54,7 @@ public:
     void feedback(bool reward, bool learn = true);
     void reset_lifetime();
     void reset_plastic_state();
+    void scale_recurrence(float gain);
     std::array<float, 2> output() const;
     std::span<const float> activations() const { return activations_; }
     std::span<const float> weights() const { return weights_; }

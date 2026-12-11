@@ -151,6 +151,16 @@ void RateNetwork::reset_plastic_state() {
     reward_baseline_ = 0.5;
 }
 
+void RateNetwork::scale_recurrence(float gain) {
+    require_boundary();
+    if (!in(gain, 0.0F, 1.0F)) {
+        throw std::invalid_argument("invalid recurrence gain");
+    }
+    for (auto& activation : std::span(activations_).subspan(genome_.inputs)) {
+        activation *= gain;
+    }
+}
+
 std::array<float, 2> RateNetwork::output() const {
     return {activations_[genome_.motors[0]], activations_[genome_.motors[1]]};
 }

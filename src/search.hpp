@@ -67,20 +67,24 @@ inline constexpr std::array reset_policy_names{"continuous", "observable", "yoke
 inline constexpr std::array recurrence_policy_names{
     "continuous", "observable", "yoked", "oracle", "frozen", "early_plastic", "early_recurrence"
 };
+inline constexpr std::array attenuation_policy_names{
+    "continuous", "confirmed_joint", "yoked", "oracle", "frozen", "early_joint", "soft_confirmed", "soft_early"
+};
 inline constexpr BanditShape reset_shape{8, 24};
 inline constexpr std::uint32_t reset_lifetimes = 64;
 
 struct ResetTrial {
     Score score;
     SearchWork work;
-    std::uint64_t reset_edges{}, activation_writes{};
+    std::uint64_t reset_edges{}, activation_writes{}, attenuation_ops{};
     std::uint32_t detector_observations{}, schedule_draws{}, yoke_offset{};
     std::vector<std::uint32_t> reset_steps;
-    std::string feedback_tape;
+    std::string feedback_tape, attenuation_tape;
 };
 
 using ResetLifetime = std::array<ResetTrial, reset_policy_names.size()>;
 using RecurrenceLifetime = std::array<ResetTrial, recurrence_policy_names.size()>;
+using AttenuationLifetime = std::array<ResetTrial, attenuation_policy_names.size()>;
 inline constexpr std::array timing_policy_names{
     "early_recurrence", "advanced", "matched", "matched_advanced", "oracle"
 };
@@ -150,6 +154,8 @@ std::vector<ResetLifetime> assess_resets(const Genome& genome, std::uint64_t see
                                          std::optional<Arm> fixed_mapping);
 std::vector<RecurrenceLifetime> assess_recurrence(const Genome& genome, std::uint64_t seed, std::uint64_t panel,
                                                   std::optional<Arm> fixed_mapping);
+std::vector<AttenuationLifetime> assess_attenuation(const Genome& genome, std::uint64_t seed, std::uint64_t panel,
+                                                    std::optional<Arm> fixed_mapping);
 std::vector<ResetTimingLifetime> assess_reset_timing(const Genome& genome, std::uint64_t seed, std::uint64_t panel,
                                                      std::optional<Arm> fixed_mapping);
 std::vector<StateLifetime> assess_switch_state(const Genome& genome, std::uint64_t seed, std::uint64_t panel,

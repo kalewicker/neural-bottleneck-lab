@@ -28,6 +28,7 @@ constexpr auto usage =
     "nbl e03-blocks --run DIR --cross-cells FILE [--workers N]\n"
     "nbl e03-resets --run DIR --cross-cells FILE [--workers N]\n"
     "nbl e03-recurrence --run DIR --cross-cells FILE [--workers N]\n"
+    "nbl e03-attenuation --run DIR --cross-cells FILE [--workers N]\n"
     "nbl e03-reset-timing --run DIR --recurrence-cells FILE [--workers N]\n"
     "nbl e03-switch-state --run DIR --reset-cells FILE [--workers N]\n";
 
@@ -155,12 +156,17 @@ int run_command(std::string_view command, Args& args) {
         const auto workers = args.number("--workers").value_or(1);
         args.finish();
         nbl::write_e03_blocks(path, cells, std::cout, workers);
-    } else if (command == "e03-resets" || command == "e03-recurrence") {
+    } else if (command == "e03-resets" || command == "e03-recurrence" || command == "e03-attenuation") {
         const auto path = args.required("--run");
         const auto cells = args.required("--cross-cells");
         const auto workers = args.number("--workers").value_or(1);
         args.finish();
-        const auto write = command == "e03-resets" ? nbl::write_e03_resets : nbl::write_e03_recurrence;
+        auto write = nbl::write_e03_resets;
+        if (command == "e03-recurrence") {
+            write = nbl::write_e03_recurrence;
+        } else if (command == "e03-attenuation") {
+            write = nbl::write_e03_attenuation;
+        }
         write(path, cells, std::cout, workers);
     } else if (command == "e03-reset-timing") {
         const auto path = args.required("--run");

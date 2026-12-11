@@ -135,7 +135,13 @@ void rate_contract() {
     net.feedback(true);
     require(net.act(std::array{0.0F}) == Arm::right && net.output() == std::array{0.25F, 0.5F},
             "recurrent update did not use the old state");
+    reject([&] { net.scale_recurrence(0.5F); }, "recurrence scaled before feedback");
     net.feedback(false);
+    const auto input = net.activations().front();
+    net.scale_recurrence(0.5F);
+    require(net.output() == std::array{0.125F, 0.25F} && net.activations().front() == input,
+            "recurrence scaling changed inputs or used the wrong gain");
+    reject([&] { net.scale_recurrence(1.1F); }, "out-of-range recurrence gain succeeded");
     net.reset_lifetime();
     require(net.output() == std::array{0.0F, 0.0F}, "lifetime reset retained activations");
 
@@ -410,6 +416,11 @@ void e03_analysis_contract(const fs::path& manifest, const fs::path& scratch) {
             recurrence.str().starts_with("case,seed,origin,panel,condition") &&
             recurrence.str().find("feedback_tape,activation_writes\n") != std::string::npos,
             "recurrence diagnosis lost a scheduled lifetime or its activation ledger");
+    std::ostringstream attenuation;
+    write_e03_attenuation(run, cross_path, attenuation, 2);
+    require(std::ranges::count(attenuation.str(), '\n') == 8 * (1 + 64 * 8) + 1 &&
+            attenuation.str().find("activation_writes,attenuation_ops,attenuation_tape\n") != std::string::npos,
+            "attenuation diagnosis lost a scheduled lifetime or its gain ledger");
     const auto recurrence_path = scratch / "recurrence.csv";
     std::ofstream(recurrence_path, std::ios::binary) << recurrence.str();
     std::ostringstream timing;
