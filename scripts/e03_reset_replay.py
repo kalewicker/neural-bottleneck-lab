@@ -68,6 +68,23 @@ def panel_tape(seed, panel, lifetime, panel_key=None):
             sign_fingerprint(sign_bits(seed, panel, lifetime, panel_key)))
 
 
+def read_bandit_tape(row, seed, mappings, potentials, key):
+    tape = row["feedback_tape"]
+    require(row["seed"] == str(seed), f"wrong seed at {key}")
+    require(len(tape) == STEPS and all(symbol in "0123" for symbol in tape), f"invalid feedback tape at {key}")
+    outcomes = tuple(map(int, tape))
+    correct, rewards = 0, 0
+    for step, symbol in enumerate(outcomes):
+        arm, reward = divmod(symbol, 2)
+        require(potentials[step][arm] == reward, f"reward differs from its paired draw at {key}, choice {step}")
+        correct += arm == mappings[step // CHOICES]
+        rewards += reward
+    require((int(row["choices"]), int(row["suboptimal"]), int(row["rewards"])) == (STEPS, STEPS - correct, rewards),
+            f"choice tally mismatch at {key}")
+    return outcomes
+
+
+
 def detector_state(state, symbol):
     evidence, accepted = state
     arm, reward = divmod(symbol, 2)

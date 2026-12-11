@@ -9,7 +9,8 @@ from pathlib import Path
 from statistics import mean
 import tomllib
 
-from e03_reset_replay import ATTENUATION_PANELS, CHOICES, LIFETIMES, ORIGINS, STEPS, assessment_seeds, bandit_draws
+from e03_reset_replay import (ATTENUATION_PANELS, CHOICES, LIFETIMES, ORIGINS, STEPS, assessment_seeds,
+                              bandit_draws, read_bandit_tape)
 from e03_statistics import index_rows, interval, pp, require, resamples, rows
 
 
@@ -57,22 +58,6 @@ def predictions(policy, tape):
             count = max(-3, min(3, count))
 
 
-def read_tape(row, seed, mappings, potentials, key):
-    tape = row["feedback_tape"]
-    require(row["seed"] == str(seed), f"wrong seed at {key}")
-    require(len(tape) == STEPS and all(symbol in "0123" for symbol in tape), f"invalid feedback tape at {key}")
-    outcomes = tuple(map(int, tape))
-    correct, rewards = 0, 0
-    for step, symbol in enumerate(outcomes):
-        arm, reward = divmod(symbol, 2)
-        require(potentials[step][arm] == reward, f"reward differs from its paired draw at {key}, choice {step}")
-        correct += arm == mappings[step // CHOICES]
-        rewards += reward
-    require((int(row["choices"]), int(row["suboptimal"]), int(row["rewards"])) == (STEPS, STEPS - correct, rewards),
-            f"choice tally mismatch at {key}")
-    return outcomes
-
-
 def tally(arms, mappings, switches):
     good = [arm == mappings[step // CHOICES] for step, arm in enumerate(arms)]
     return Counter(lifetime_n=len(good), lifetime_good=sum(good),
@@ -97,7 +82,7 @@ def validate(manifest, archived_file, benchmark_file):
         key = case, panel, str(life)
         for policy in POLICIES:
             cell = (*key, policy)
-            tape = read_tape(benchmark[cell], seed, mappings, potentials, cell)
+            tape = read_bandit_tape(benchmark[cell], seed, mappings, potentials, cell)
             played = tuple(symbol // 2 for symbol in tape)
             require(tuple(predictions(policy, tape)) == played, f"policy action mismatch at {cell}")
             totals[case, panel, policy].update(tally(played, mappings, switches))
@@ -109,7 +94,7 @@ def validate(manifest, archived_file, benchmark_file):
                 cell = (*source, policy)
                 row = archived[cell]
                 require(row["winner"] == winner, f"archived winner mismatch at {cell}")
-                tape = read_tape(row, seed, mappings, potentials, cell)
+                tape = read_bandit_tape(row, seed, mappings, potentials, cell)
                 totals[case, panel, policy].update(tally((symbol // 2 for symbol in tape), mappings, switches))
                 counts.update(archive_lifetimes=1, archive_choices=STEPS)
                 if policy == "early_joint":

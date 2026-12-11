@@ -29,6 +29,7 @@ constexpr auto usage =
     "nbl e03-resets --run DIR --cross-cells FILE [--workers N]\n"
     "nbl e03-recurrence --run DIR --cross-cells FILE [--workers N]\n"
     "nbl e03-attenuation --run DIR --cross-cells FILE [--workers N]\n"
+    "nbl e03-evidence-readout --run DIR --attenuation-cells FILE [--workers N]\n"
     "nbl e03-reset-timing --run DIR --recurrence-cells FILE [--workers N]\n"
     "nbl e03-switch-state --run DIR --reset-cells FILE [--workers N]\n";
 
@@ -168,6 +169,12 @@ int run_command(std::string_view command, Args& args) {
             write = nbl::write_e03_attenuation;
         }
         write(path, cells, std::cout, workers);
+    } else if (command == "e03-evidence-readout") {
+        const auto path = args.required("--run");
+        const auto cells = args.required("--attenuation-cells");
+        const auto workers = args.number("--workers").value_or(1);
+        args.finish();
+        nbl::write_e03_evidence_readout(path, cells, std::cout, workers);
     } else if (command == "e03-reset-timing") {
         const auto path = args.required("--run");
         const auto cells = args.required("--recurrence-cells");

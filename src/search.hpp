@@ -90,6 +90,18 @@ inline constexpr std::array timing_policy_names{
 };
 using ResetTimingLifetime = std::array<ResetTrial, timing_policy_names.size()>;
 
+inline constexpr std::array readout_policy_names{"frozen", "reward", "sham", "fixed"};
+
+struct ReadoutTrial {
+    Score score;
+    SearchWork work;
+    std::uint64_t first_two{}, first_three{}, gate_trajectory{};
+    std::uint32_t gate_bits{};
+    std::string feedback_tape;
+};
+
+using ReadoutLifetime = std::array<ReadoutTrial, readout_policy_names.size()>;
+
 inline constexpr std::uint32_t state_probe_choices = reset_shape.choices / 4;
 inline constexpr std::size_t reset_plastic = 1, clear_recurrence = 2, clear_observation = 4;
 inline constexpr std::array state_probe_names{
@@ -157,6 +169,8 @@ std::vector<RecurrenceLifetime> assess_recurrence(const Genome& genome, std::uin
 std::vector<AttenuationLifetime> assess_attenuation(const Genome& genome, std::uint64_t seed, std::uint64_t panel,
                                                     std::optional<Arm> fixed_mapping);
 std::vector<ResetTimingLifetime> assess_reset_timing(const Genome& genome, std::uint64_t seed, std::uint64_t panel,
+                                                     std::optional<Arm> fixed_mapping);
+std::vector<ReadoutLifetime> assess_evidence_readout(const Genome& genome, std::uint64_t seed, std::uint64_t panel,
                                                      std::optional<Arm> fixed_mapping);
 std::vector<StateLifetime> assess_switch_state(const Genome& genome, std::uint64_t seed, std::uint64_t panel,
                                               std::optional<Arm> fixed_mapping);

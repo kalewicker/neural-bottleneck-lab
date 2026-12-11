@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <span>
 #include <string_view>
@@ -202,6 +203,61 @@ static_assert(std::string_view(attenuation_policy_names[attenuation_candidate]) 
 char feedback_symbol(const Choice& choice) {
     constexpr std::array symbols{'0', '1', '2', '3'};
     return symbols[2 * static_cast<std::size_t>(choice.decision.arm) + choice.reward];
+}
+
+Genome add_evidence_readout(Genome genome, float gain) {
+    if (genome.inputs != inputs) {
+        throw std::invalid_argument("E03 evidence readout requires the bandit observation channels");
+    }
+    std::ranges::sort(genome.synapses, {}, &Synapse::id);
+    if (!genome.synapses.empty() && genome.synapses.back().id > std::numeric_limits<std::uint32_t>::max() - 6U) {
+        throw std::invalid_argument("E03 evidence readout requires six available synapse IDs");
+    }
+    for (auto& synapse : genome.synapses) {
+        synapse.rule = {};
+    }
+    genome.baseline_rate = 0.0F;
+    const auto evidence = inputs + static_cast<std::uint32_t>(genome.units.size());
+    auto id = genome.synapses.empty() ? 0U : genome.synapses.back().id + 1U;
+    genome.units.push_back({.activation = Activation::linear});
+    constexpr std::array votes{-0.1F, 0.1F, 0.1F, -0.1F};
+    for (std::uint32_t channel = 0; channel < votes.size(); ++channel) {
+        genome.synapses.push_back({id++, channel + 1, evidence, votes[channel]});
+    }
+    genome.synapses.push_back({id++, evidence, evidence, 0.9F});
+    constexpr Rule gate{.eta = 0.05F, .pre = 1.0F, .offset = 0.0F,
+                        .modulation = Modulation::signed_choice_reward};
+    genome.synapses.push_back({id, evidence, genome.motors[0], gain, gate});
+    return genome;
+}
+
+ReadoutTrial run_readout_lifetime(RateNetwork& net, const Genome& genome, BanditKey key,
+                                 std::optional<Arm> fixed_mapping, Treatment treatment) {
+    net.reset_lifetime();
+    Bandit env(key, reset_shape, fixed_mapping);
+    auto signs = sign_stream(key.seed, key.panel, key.lifetime);
+    const bool learn = treatment != Treatment::static_policy;
+    ReadoutTrial trial{};
+    trial.feedback_tape.reserve(reset_shape.blocks * reset_shape.choices);
+    while (!env.done()) {
+        const auto choice = take_choice(net, env, signs, treatment, learn);
+        record_choice(trial.score, choice, reset_shape.choices, true, learn);
+        if (trial.score.tally.choices == 2) {
+            trial.first_two = trial.score.trajectory;
+        } else if (trial.score.tally.choices == 3) {
+            trial.first_three = trial.score.trajectory;
+        }
+        trial.feedback_tape.push_back(feedback_symbol(choice));
+        trial.gate_bits = std::bit_cast<std::uint32_t>(net.weights().back());
+        hash_word(trial.gate_trajectory, trial.gate_bits);
+    }
+    trial.score.changed_weights = changed_weights(genome, net);
+    const auto expected_changes = static_cast<std::uint64_t>(net.weights().back() != genome.synapses.back().initial_weight);
+    if (trial.score.changed_weights != expected_changes || (!learn && expected_changes != 0)) {
+        throw std::logic_error("E03 evidence readout changed weights outside its active gate");
+    }
+    trial.work = assessment_work(net, trial.score.tally.choices, treatment, learn);
+    return trial;
 }
 
 StateProbes probe_block_start(const RateNetwork& donor_net, const Bandit& donor_env, Random donor_signs,
@@ -570,6 +626,28 @@ std::vector<RecurrenceLifetime> assess_recurrence(const Genome& genome, std::uin
 std::vector<AttenuationLifetime> assess_attenuation(const Genome& genome, std::uint64_t seed, std::uint64_t panel,
                                                     std::optional<Arm> fixed_mapping) {
     return assess_reset_rules(genome, seed, panel, fixed_mapping, attenuation_rules, attenuation_candidate);
+}
+
+std::vector<ReadoutLifetime> assess_evidence_readout(const Genome& genome, std::uint64_t seed, std::uint64_t panel,
+                                                     std::optional<Arm> fixed_mapping) {
+    const auto edited = add_evidence_readout(genome, 0.0F);
+    const auto enabled = add_evidence_readout(genome, 2.0F);
+    RateNetwork net(edited);
+    RateNetwork fixed(enabled);
+    std::vector<ReadoutLifetime> result(reset_lifetimes);
+    for (std::uint32_t lifetime = 0; lifetime < reset_lifetimes; ++lifetime) {
+        const BanditKey key{seed, panel, lifetime};
+        auto& [frozen, reward, sham, authored] = result[lifetime];
+        frozen = run_readout_lifetime(net, edited, key, fixed_mapping, Treatment::static_policy);
+        reward = run_readout_lifetime(net, edited, key, fixed_mapping, Treatment::reward_modulated);
+        sham = run_readout_lifetime(net, edited, key, fixed_mapping, Treatment::sham);
+        authored = run_readout_lifetime(fixed, enabled, key, fixed_mapping, Treatment::static_policy);
+        if (frozen.first_three != reward.first_three || frozen.first_three != sham.first_three ||
+            frozen.first_two != authored.first_two) {
+            throw std::logic_error("E03 evidence readout changed motor output before its first possible influence");
+        }
+    }
+    return result;
 }
 
 std::vector<ResetTimingLifetime> assess_reset_timing(const Genome& genome, std::uint64_t seed, std::uint64_t panel,

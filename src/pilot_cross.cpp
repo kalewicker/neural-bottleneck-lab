@@ -59,6 +59,7 @@ using BlockMatrix = std::array<BlockDonors, reward_arms.size()>;
 using ResetControls = std::array<std::array<detail::ResetTrial, panel_names.size()>, reward_arms.size()>;
 using StateMatrix = std::array<std::array<std::vector<detail::StateLifetime>, panel_names.size()>, reward_arms.size()>;
 using TimingMatrix = std::array<std::array<std::vector<detail::ResetTimingLifetime>, panel_names.size()>, reward_arms.size()>;
+using ReadoutMatrix = std::array<std::array<std::vector<detail::ReadoutLifetime>, panel_names.size()>, reward_arms.size()>;
 
 std::vector<std::string> csv_fields(const std::string& line) {
     std::vector<std::string> fields;
@@ -348,14 +349,17 @@ void write_reset_header(std::ostream& out, ResetLog log) {
     out << '\n';
 }
 
-void write_reset_result(std::ostream& out, const detail::ResetTrial& trial, ResetLog log) {
-    const auto& score = trial.score;
-    const auto& work = trial.work;
+void write_score_work(std::ostream& out, const Score& score, const SearchWork& work) {
     out << score.tally.choices << ',' << score.tally.suboptimal << ',' << score.tally.rewards << ','
         << score.early.choices << ',' << score.early.suboptimal << ',' << score.late.choices << ','
         << score.late.suboptimal << ',' << score.trajectory << ',' << score.changed_weights << ','
         << score.sign_trajectory << ',' << work.syn_ops << ',' << work.neuron_ops << ',' << work.plastic_ops << ','
-        << work.sham_draws << ',' << trial.detector_observations << ',' << trial.schedule_draws << ','
+        << work.sham_draws;
+}
+
+void write_reset_result(std::ostream& out, const detail::ResetTrial& trial, ResetLog log) {
+    write_score_work(out, trial.score, trial.work);
+    out << ',' << trial.detector_observations << ',' << trial.schedule_draws << ','
         << trial.reset_edges << ',' << trial.yoke_offset << ',';
     write_reset_steps(out, trial.reset_steps);
     out << ',' << trial.feedback_tape;
@@ -370,6 +374,7 @@ void write_reset_result(std::ostream& out, const detail::ResetTrial& trial, Rese
 
 constexpr auto reset_rows_per_source = 1 + detail::reset_lifetimes * detail::reset_policy_names.size();
 constexpr auto recurrence_rows_per_source = 1 + detail::reset_lifetimes * detail::recurrence_policy_names.size();
+constexpr auto attenuation_rows_per_source = 1 + detail::reset_lifetimes * detail::attenuation_policy_names.size();
 
 void check_reset_position(const Row& saved, const ArchiveCase& source, std::size_t id, std::size_t origin,
                           std::size_t panel, std::size_t life, std::string_view condition) {
@@ -454,6 +459,35 @@ TimingMatrix evaluate_reset_timing(const ArchiveCase& source, std::uint32_t stab
                 check_reset_position(oracle_row, source, id, origin, p, life, detail::recurrence_policy_names[oracle]);
                 check_reset_replay(lifetimes[life].front(), observed_row);
                 check_reset_replay(lifetimes[life].back(), oracle_row);
+            }
+        }
+    }
+    return matrix;
+}
+
+ReadoutMatrix evaluate_evidence_readout(const ArchiveCase& source, std::uint32_t stable_lifetimes, std::size_t id,
+                                       const std::vector<Row>& saved) {
+    check_reset_geometry(source, stable_lifetimes);
+    constexpr auto frozen_slot = static_cast<std::size_t>(detail::ResetPolicy::frozen);
+    static_assert(std::string_view(detail::attenuation_policy_names[frozen_slot]) == "frozen");
+    ReadoutMatrix matrix{};
+    for (std::size_t o = 0; o < reward_arms.size(); ++o) {
+        const auto origin = reward_arms[o];
+        const auto& genome = source.winners[origin].candidate.genome;
+        for (std::size_t p = 0; p < panel_names.size(); ++p) {
+            const auto offset = ((id * reward_arms.size() + o) * panel_names.size() + p) * attenuation_rows_per_source + 1;
+            auto& lifetimes = matrix[o][p];
+            lifetimes = detail::assess_evidence_readout(genome, source.spec.seed, attenuation_panels[p],
+                                                       fixed_mapping(source.spec.seed, p));
+            for (std::size_t life = 0; life < lifetimes.size(); ++life) {
+                const auto& row = saved[offset + life * detail::attenuation_policy_names.size() + frozen_slot];
+                check_reset_position(row, source, id, origin, p, life, "frozen");
+                const auto& identity = lifetimes[life].front();
+                if (!matches_score(identity.score, row) || identity.feedback_tape != row.at("feedback_tape")) {
+                    throw std::runtime_error("E03 frozen evidence readout differs from its archived parent at case " +
+                                             row.at("case") + "/" + row.at("origin") + "/" + row.at("panel") +
+                                             "/" + row.at("lifetime"));
+                }
             }
         }
     }
@@ -614,6 +648,44 @@ void write_e03_attenuation(const fs::path& directory, const fs::path& cross_cell
                            std::uint32_t workers) {
     write_reset_matrix(directory, cross_cells, out, workers, attenuation_panels, detail::attenuation_policy_names,
                        detail::assess_attenuation, ResetLog::attenuation);
+}
+
+void write_e03_evidence_readout(const fs::path& directory, const fs::path& attenuation_cells, std::ostream& out,
+                                std::uint32_t workers) {
+    detail::check_workers(workers);
+    const auto [stable_lifetimes, sources] = load_complete_archive(directory);
+    const auto count = sources.size() * reward_arms.size() * panel_names.size() * attenuation_rows_per_source;
+    const auto saved = read_table(attenuation_cells, count, count * 1024 + 4096);
+    const auto matrices = detail::evaluate_ordered(static_cast<std::uint32_t>(sources.size()), workers, [&](auto id) {
+        return evaluate_evidence_readout(sources[id], stable_lifetimes, id, saved);
+    });
+    out << "case,seed,origin,panel,condition,lifetime,winner,choices,suboptimal,rewards,"
+           "early_choices,early_suboptimal,late_choices,late_suboptimal,trajectory,changed_weights,"
+           "sign_trajectory,syn_ops,neuron_ops,plastic_ops,sign_draws,first_two,first_three,"
+           "gate_bits,gate_trajectory,feedback_tape\n";
+    for (std::size_t id = 0; id < sources.size(); ++id) {
+        const auto& source = sources[id];
+        for (std::size_t o = 0; o < reward_arms.size(); ++o) {
+            const auto origin = reward_arms[o];
+            for (std::size_t p = 0; p < panel_names.size(); ++p) {
+                const auto& lifetimes = matrices[id][o][p];
+                for (std::size_t life = 0; life < lifetimes.size(); ++life) {
+                    for (std::size_t mode = 0; mode < detail::readout_policy_names.size(); ++mode) {
+                        const auto& trial = lifetimes[life][mode];
+                        out << id << ',' << source.spec.seed << ',' << pilot_treatment_names[origin] << ','
+                            << panel_names[p] << ',' << detail::readout_policy_names[mode] << ',' << life << ','
+                            << source.winners[origin].candidate.id << ',';
+                        write_score_work(out, trial.score, trial.work);
+                        out << ',' << trial.first_two << ',' << trial.first_three << ',' << trial.gate_bits << ','
+                            << trial.gate_trajectory << ',' << trial.feedback_tape << '\n';
+                    }
+                }
+            }
+        }
+    }
+    if (!out) {
+        throw std::runtime_error("could not write E03 evidence readout results");
+    }
 }
 
 void write_e03_reset_timing(const fs::path& directory, const fs::path& recurrence_cells, std::ostream& out,

@@ -421,6 +421,28 @@ void e03_analysis_contract(const fs::path& manifest, const fs::path& scratch) {
     require(std::ranges::count(attenuation.str(), '\n') == 8 * (1 + 64 * 8) + 1 &&
             attenuation.str().find("activation_writes,attenuation_ops,attenuation_tape\n") != std::string::npos,
             "attenuation diagnosis lost a scheduled lifetime or its gain ledger");
+    const auto attenuation_path = scratch / "attenuation.csv";
+    std::ofstream(attenuation_path, std::ios::binary) << attenuation.str();
+    std::ostringstream evidence_readout;
+    write_e03_evidence_readout(run, attenuation_path, evidence_readout, 2);
+    require(std::ranges::count(evidence_readout.str(), '\n') == 8 * 64 * 4 + 1 &&
+            evidence_readout.str().find("gate_bits,gate_trajectory,feedback_tape\n") != std::string::npos,
+            "evidence readout lost a scheduled lifetime or its gate fingerprint");
+    auto changed_attenuation = attenuation.str();
+    auto parent_trajectory = changed_attenuation.find("\n0,53101,reward_modulated,changing,frozen,0,");
+    require(parent_trajectory != std::string::npos, "missing archived frozen readout parent");
+    for (int field = 0; field < 15; ++field) {
+        parent_trajectory = changed_attenuation.find(',', parent_trajectory + 1);
+    }
+    require(parent_trajectory != std::string::npos, "missing frozen parent trajectory fingerprint");
+    auto& parent_last_digit = changed_attenuation.at(parent_trajectory - 1);
+    parent_last_digit = parent_last_digit == '0' ? '1' : '0';
+    const auto changed_attenuation_path = scratch / "changed-attenuation.csv";
+    std::ofstream(changed_attenuation_path, std::ios::binary) << changed_attenuation;
+    std::ostringstream rejected_readout;
+    reject([&] { write_e03_evidence_readout(run, changed_attenuation_path, rejected_readout, 2); },
+           "evidence readout accepted a mismatched parent trajectory");
+    require(rejected_readout.str().empty(), "evidence readout emitted outcomes after an identity mismatch");
     const auto recurrence_path = scratch / "recurrence.csv";
     std::ofstream(recurrence_path, std::ios::binary) << recurrence.str();
     std::ostringstream timing;
