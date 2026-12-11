@@ -40,18 +40,33 @@ void reject(Fn operation, const char* reason) {
 
 void reset_detector_contract() {
     detail::ResetDetector detector;
-    require(!detector.observe(Arm::left, true) && !detector.observe(Arm::right, false) &&
-            !detector.observe(Arm::left, true), "initial evidence lock reset plastic state");
-    require(!detector.observe(Arm::right, false), "repeated strong evidence reset plastic state");
-    for (int i = 0; i < 5; ++i) {
-        require(!detector.observe(Arm::left, false), "detector switched before reaching the opposite threshold");
+    using detail::ResetSignal;
+    require(detector.observe(Arm::left, false) == ResetSignal::none &&
+            detector.observe(Arm::right, false) == ResetSignal::none, "unlocked detector signaled at zero");
+    for (int i = 0; i < 3; ++i) {
+        require(detector.observe(Arm::left, true) == ResetSignal::none, "initial evidence lock reset plastic state");
     }
-    require(detector.observe(Arm::right, true), "opposing evidence did not reset plastic state");
-    require(!detector.observe(Arm::right, true), "detector repeated a reset without switching");
-    for (int i = 0; i < 5; ++i) {
-        require(!detector.observe(Arm::right, false), "reverse switch bypassed the threshold");
+    require(detector.observe(Arm::right, false) == ResetSignal::none, "repeated strong evidence triggered a reset");
+    for (int i = 0; i < 2; ++i) {
+        require(detector.observe(Arm::left, false) == ResetSignal::none, "detector signaled before evidence fell to zero");
     }
-    require(detector.observe(Arm::left, true), "detector missed the reverse switch");
+    require(detector.observe(Arm::right, true) == ResetSignal::uncertainty, "detector missed the first return to zero");
+    require(detector.observe(Arm::right, false) == ResetSignal::none &&
+            detector.observe(Arm::left, false) == ResetSignal::none, "detector signaled repeatedly within one excursion");
+    for (int i = 0; i < 2; ++i) {
+        require(detector.observe(Arm::right, true) == ResetSignal::none, "detector called a reversal before the threshold");
+    }
+    require(detector.observe(Arm::right, true) == ResetSignal::reversal, "opposing evidence did not confirm reversal");
+    for (int excursion = 0; excursion < 2; ++excursion) {
+        require(detector.observe(Arm::right, false) == ResetSignal::none &&
+                detector.observe(Arm::right, false) == ResetSignal::none &&
+                detector.observe(Arm::left, true) == ResetSignal::uncertainty,
+                "reaching a threshold failed to rearm the detector");
+        for (int i = 0; i < 3; ++i) {
+            require(detector.observe(Arm::left, false) == ResetSignal::none,
+                    "return to the accepted threshold triggered a reversal");
+        }
+    }
 }
 
 class Scratch {
@@ -389,6 +404,12 @@ void e03_analysis_contract(const fs::path& manifest, const fs::path& scratch) {
     constexpr auto expected_rows = 8 * (1 + 64 * 5);
     require(std::ranges::count(reset_cells.str(), '\n') == expected_rows + 1,
             "reset diagnosis lost a scheduled lifetime or archive control");
+    std::ostringstream recurrence;
+    write_e03_recurrence(run, cross_path, recurrence, 2);
+    require(std::ranges::count(recurrence.str(), '\n') == 8 * (1 + 64 * 7) + 1 &&
+            recurrence.str().starts_with("case,seed,origin,panel,condition") &&
+            recurrence.str().find("feedback_tape,activation_writes\n") != std::string::npos,
+            "recurrence diagnosis lost a scheduled lifetime or its activation ledger");
     const auto reset_path = scratch / "resets.csv";
     std::ofstream(reset_path, std::ios::binary) << reset_cells.str();
     std::ostringstream state_probes;

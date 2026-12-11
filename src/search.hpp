@@ -62,21 +62,25 @@ struct BlockAssessment {
     std::array<std::array<std::array<BlockTotals, block_context_names.size()>, block_feedback.size()>, 2> probes;
 };
 
-enum class ResetPolicy : std::size_t { continuous, observable, yoked, oracle, frozen };
+enum class ResetPolicy : std::size_t { continuous, observable, yoked, oracle, frozen, early_plastic, early_recurrence };
 inline constexpr std::array reset_policy_names{"continuous", "observable", "yoked", "oracle", "frozen"};
+inline constexpr std::array recurrence_policy_names{
+    "continuous", "observable", "yoked", "oracle", "frozen", "early_plastic", "early_recurrence"
+};
 inline constexpr BanditShape reset_shape{8, 24};
 inline constexpr std::uint32_t reset_lifetimes = 64;
 
 struct ResetTrial {
     Score score;
     SearchWork work;
-    std::uint64_t reset_edges{};
+    std::uint64_t reset_edges{}, activation_writes{};
     std::uint32_t detector_observations{}, schedule_draws{}, yoke_offset{};
     std::vector<std::uint32_t> reset_steps;
     std::string feedback_tape;
 };
 
 using ResetLifetime = std::array<ResetTrial, reset_policy_names.size()>;
+using RecurrenceLifetime = std::array<ResetTrial, recurrence_policy_names.size()>;
 
 inline constexpr std::uint32_t state_probe_choices = reset_shape.choices / 4;
 inline constexpr std::size_t reset_plastic = 1, clear_recurrence = 2, clear_observation = 4;
@@ -140,6 +144,8 @@ Score evaluate_genome(const Genome& genome, const SearchSpec& spec, Evaluation e
 BlockAssessment assess_blocks(const Genome& genome, const SearchSpec& spec, Evaluation evaluation);
 std::vector<ResetLifetime> assess_resets(const Genome& genome, std::uint64_t seed, std::uint64_t panel,
                                          std::optional<Arm> fixed_mapping);
+std::vector<RecurrenceLifetime> assess_recurrence(const Genome& genome, std::uint64_t seed, std::uint64_t panel,
+                                                  std::optional<Arm> fixed_mapping);
 std::vector<StateLifetime> assess_switch_state(const Genome& genome, std::uint64_t seed, std::uint64_t panel,
                                               std::optional<Arm> fixed_mapping);
 Selection evaluate_population(const Population& population, const SearchSpec& spec,

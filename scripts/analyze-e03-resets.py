@@ -8,13 +8,21 @@ from pathlib import Path
 from statistics import mean
 import tomllib
 
-from e03_reset_replay import BLOCKS, CHOICES, LIFETIMES, ORIGINS, PANELS, STEPS, fold, observable_steps, panel_tape
+from e03_reset_replay import (BLOCKS, CHOICES, LIFETIMES, ORIGINS, PANELS, STEPS, fold, observable_steps,
+                              panel_tape, uncertainty_steps)
 from e03_statistics import STRIDE, index_rows, mix, percentile_bounds, pp, require, resamples, rows
 
 
 CONDITIONS = ("continuous", "observable", "yoked", "oracle", "frozen")
 CONTRASTS = (("observable", "yoked"), ("observable", "continuous"), ("observable", "frozen"),
              ("yoked", "continuous"), ("oracle", "continuous"))
+EARLY_MODES = ("early_plastic", "early_recurrence")
+RECURRENCE_PANELS = {"changing": 21504, "stable": 21505}
+RECURRENCE_CONTRASTS = (
+    ("early_recurrence", "early_plastic"), ("early_recurrence", "yoked"), ("early_recurrence", "continuous"),
+    ("early_recurrence", "frozen"), ("early_recurrence", "observable"), ("early_plastic", "observable"),
+    ("yoked", "continuous"), ("oracle", "continuous"), ("oracle", "frozen"),
+)
 QUARTER = CHOICES // 4
 EARLY = tuple(i for i in range(STEPS) if i % CHOICES < QUARTER)
 LATE = tuple(i for i in range(STEPS) if i % CHOICES >= CHOICES - QUARTER)
@@ -24,8 +32,8 @@ CONTROL_FIELDS = ("choices", "suboptimal", "rewards", "early_choices", "early_su
                   "plastic_ops", "sign_draws")
 
 
-def rotation_offset(seed, panel, lifetime):
-    state = fold(mix(seed ^ 0x8F37A420D1CB695E), PANELS[panel], lifetime)
+def rotation_offset(seed, panel_key, lifetime):
+    state = fold(mix(seed ^ 0x8F37A420D1CB695E), panel_key, lifetime)
     bound = STEPS - 2
     threshold = (1 << 64) % bound
     while True:
@@ -40,15 +48,18 @@ def check_counts(row, expected, key):
         require(int(row[field]) == target, f"{field} mismatch at {key}")
 
 
-def work_counts(steps, edges, neurons, condition, reset_count=0, offset=0):
+def work_counts(steps, edges, neurons, condition, reset_count=0):
     plastic = condition != "frozen"
     return {"choices": steps, "syn_ops": steps * edges, "neuron_ops": steps * neurons,
             "plastic_ops": steps * edges if plastic else 0, "sign_draws": steps if plastic else 0,
-            "detector_observations": steps if condition == "observable" else 0,
+            "detector_observations": steps if condition in ("observable", *EARLY_MODES) else 0,
             "schedule_draws": int(condition == "yoked"), "reset_edges": reset_count * edges}
 
 
-def validate(manifest, cross_file, cells_file):
+def validate(manifest, cross_file, cells_file, recurrence=False):
+    conditions = (*CONDITIONS, *EARLY_MODES) if recurrence else CONDITIONS
+    panels = RECURRENCE_PANELS if recurrence else PANELS
+    candidate = "early_recurrence" if recurrence else "observable"
     seeds = tuple(manifest["seeds"])
     cases = tuple(map(str, range(len(seeds))))
     require(seeds and len(set(seeds)) == len(seeds), "invalid seed panel")
@@ -59,14 +70,14 @@ def validate(manifest, cross_file, cells_file):
     edges = neurons * (3 + manifest["hidden"] // 8)
     crossed = index_rows(rows(cross_file), ("case", "origin", "assessment_rule", "panel"))
     cells = index_rows(rows(cells_file), KEY)
-    sources = tuple(product(cases, ORIGINS, PANELS))
+    sources = tuple(product(cases, ORIGINS, panels))
     known_controls = {(*source, "archive_control", "all") for source in sources}
     known_lifetimes = {(*source, mode, str(life)) for source, mode, life in
-                       product(sources, CONDITIONS, range(LIFETIMES))}
+                       product(sources, conditions, range(LIFETIMES))}
     require(cells.keys() == known_controls | known_lifetimes, "cell schedule differs from registration")
 
     totals = Counter()
-    alarms = {(panel, mode): Counter() for panel, mode in product(PANELS, CONDITIONS)}
+    alarms = {(panel, mode): Counter() for panel, mode in product(panels, conditions)}
     winners = {}
     for case, origin, panel in sources:
         source = case, origin, panel
@@ -77,17 +88,19 @@ def validate(manifest, cross_file, cells_file):
         require(all(row[field] == previous[field] for field in CONTROL_FIELDS), f"archive control mismatch at {source}")
         require(not row["feedback_tape"] and not row["reset_steps"], f"unexpected archive intervention at {source}")
         work = work_counts(STEPS * LIFETIMES, edges, neurons, "archive_control")
+        if recurrence:
+            work["activation_writes"] = 0
         check_counts(row, {**work, "yoke_offset": 0}, source)
         totals.update(work)
         winners[source] = row["winner"]
 
-    for case, panel, life in product(cases, PANELS, range(LIFETIMES)):
+    for case, panel, life in product(cases, panels, range(LIFETIMES)):
         seed = seeds[int(case)]
-        mappings, switches, potentials, signs = panel_tape(seed, panel, life)
-        offset = rotation_offset(seed, panel, life)
+        mappings, switches, potentials, signs = panel_tape(seed, panel, life, panels[panel])
+        offset = rotation_offset(seed, panels[panel], life)
         for origin in ORIGINS:
             source = case, origin, panel
-            cohort = {mode: cells[*source, mode, str(life)] for mode in CONDITIONS}
+            cohort = {mode: cells[*source, mode, str(life)] for mode in conditions}
             tapes = {}
             for mode, row in cohort.items():
                 tape = row["feedback_tape"]
@@ -95,15 +108,22 @@ def validate(manifest, cross_file, cells_file):
                         f"invalid feedback tape at {(*source, mode, life)}")
                 tapes[mode] = tuple(map(int, tape))
 
-            observable = observable_steps(tapes["observable"])
-            yoked = sorted(1 + (step - 1 + offset) % (STEPS - 1) for step in observable)
-            schedules = {"continuous": [], "observable": observable, "yoked": yoked, "oracle": switches, "frozen": []}
+            schedules = {"continuous": [], "observable": observable_steps(tapes["observable"]),
+                         "oracle": switches, "frozen": []}
+            if recurrence:
+                schedules.update({mode: uncertainty_steps(tapes[mode]) for mode in EARLY_MODES})
+                require(schedules["early_plastic"][:1] == schedules["early_recurrence"][:1],
+                        f"the early modes disagree before their first reset at {(*source, life)}")
+            schedules["yoked"] = sorted(1 + (step - 1 + offset) % (STEPS - 1) for step in schedules[candidate])
             for mode, row in cohort.items():
                 key = (*source, mode, life)
                 schedule = schedules[mode]
                 require(row["seed"] == str(seed) and row["winner"] == winners[source], f"wrong winner at {key}")
                 require(row["reset_steps"] == "|".join(map(str, schedule)), f"reset schedule mismatch at {key}")
                 work = work_counts(STEPS, edges, neurons, mode, len(schedule))
+                if recurrence:
+                    clears = mode in ("early_recurrence", "yoked", "oracle")
+                    work["activation_writes"] = len(schedule) * (neurons + 5) if clears else 0
                 check_counts(row, {**work, "yoke_offset": offset if mode == "yoked" else 0}, key)
                 totals.update(work)
                 totals["resets"] += len(schedule)
@@ -134,6 +154,8 @@ def validate(manifest, cross_file, cells_file):
                 count["resets"] += len(schedule)
                 count["switches"] += len(switches)
                 count["covered"] += sum(any(start <= t < start + 12 for t in schedule) for start in switches)
+                count["covered_first_six"] += sum(any(start <= t < start + QUARTER for t in schedule)
+                                                  for start in switches)
                 count["aligned"] += sum(any(start <= t < start + 12 for start in switches) for t in schedule)
                 for start in switches:
                     count["early_good"] += QUARTER - sum(poor_choices[start:start + QUARTER])
@@ -149,23 +171,29 @@ def endpoint(cells, case, panel, mode):
     return optimal if panel == "changing" else Fraction(1, 5) + Fraction(3, 5) * optimal
 
 
-def report(manifest, cross_file, cells_file):
-    seeds, cases, cells, totals, alarms = validate(manifest, cross_file, cells_file)
-    print("# E03 whole-lifetime plasticity reset diagnosis\n")
+def report(manifest, cross_file, cells_file, recurrence=False):
+    conditions = (*CONDITIONS, *EARLY_MODES) if recurrence else CONDITIONS
+    candidate = "early_recurrence" if recurrence else "observable"
+    contrasts = RECURRENCE_CONTRASTS if recurrence else CONTRASTS
+    seeds, cases, cells, totals, alarms = validate(manifest, cross_file, cells_file, recurrence)
+    print("# E03 whole-lifetime recurrence reset diagnosis\n" if recurrence
+          else "# E03 whole-lifetime plasticity reset diagnosis\n")
     print(f"Validated {len(cases) * len(ORIGINS) * len(PANELS)} archived trajectories and "
-          f"{len(cases) * len(ORIGINS) * len(PANELS) * len(CONDITIONS) * LIFETIMES:,} fresh lifetimes "
+          f"{len(cases) * len(ORIGINS) * len(PANELS) * len(conditions) * LIFETIMES:,} fresh lifetimes "
           f"across {len(seeds)} ancestors.\n")
     for field in ("choices", "syn_ops", "neuron_ops", "plastic_ops", "sign_draws", "detector_observations",
                   "schedule_draws", "resets", "reset_edges"):
         print(f"- {field.replace('_', ' ').capitalize()} {totals[field]:,}")
+    if recurrence:
+        print(f"- Activation writes {totals['activation_writes']:,}")
 
     samples = resamples(len(cases))
     endpoints = {(case, panel, mode): endpoint(cells, case, panel, mode)
-                 for case, panel, mode in product(cases, PANELS, CONDITIONS)}
+                 for case, panel, mode in product(cases, PANELS, conditions)}
     print("\n## Mean performance in percent\n")
     print("| Policy | Changing optimal choices | Stable expected reward |")
     print("|---|---:|---:|")
-    for mode in CONDITIONS:
+    for mode in conditions:
         values = [f"{float(100 * mean(endpoints[case, panel, mode] for case in cases)):.2f}" for panel in PANELS]
         print(f"| {mode} | " + " | ".join(values) + " |")
 
@@ -173,7 +201,7 @@ def report(manifest, cross_file, cells_file):
     print("| Panel | Contrast | Ancestors | Mean | 95% interval |")
     print("|---|---|---:|---:|---:|")
     effects, bounds = {}, {}
-    for panel, (treatment, baseline) in product(PANELS, CONTRASTS):
+    for panel, (treatment, baseline) in product(PANELS, contrasts):
         contrast = panel, treatment, baseline
         differences = tuple(endpoints[case, panel, treatment] - endpoints[case, panel, baseline] for case in cases)
         effects[contrast] = differences
@@ -182,39 +210,49 @@ def report(manifest, cross_file, cells_file):
         print(f"| {panel} | {treatment} minus {baseline} | {len(cases)} | {pp(mean(differences))} | "
               f"{displayed} |")
 
-    timing = bounds["changing", "observable", "yoked"]
-    continuous_gain = mean(effects["changing", "observable", "continuous"])
-    frozen_gain = mean(effects["changing", "observable", "frozen"])
-    stable_gain = mean(effects["stable", "observable", "continuous"])
+    timing = bounds["changing", candidate, "yoked"]
+    continuous_gain = mean(effects["changing", candidate, "continuous"])
+    frozen_gain = mean(effects["changing", candidate, "frozen"])
+    stable_gain = mean(effects["stable", candidate, "continuous"])
     checks = (("Changing timing interval has a positive lower bound", timing is not None and timing[0] > 0),
               ("Changing gain over continuous is at least 5 pp", continuous_gain >= Fraction(1, 20)),
               ("Changing gain over frozen is at least 5 pp", frozen_gain >= Fraction(1, 20)),
               ("Stable difference from continuous is at least −3 pp", stable_gain >= Fraction(-3, 100)))
+    if recurrence:
+        clearing = bounds["changing", candidate, "early_plastic"]
+        checks = (("Changing recurrence interval has a positive lower bound", clearing is not None and clearing[0] > 0),
+                  *checks)
     print("\n## Development screen\n")
     for description, passed in checks:
         print(f"- {description} — {'pass' if passed else 'fail'}")
 
     print("\n## Preregistered contrasts by ancestor\n")
-    print("| Seed | Changing observable minus yoked | Changing observable minus continuous | "
-          "Changing observable minus frozen | Stable observable minus continuous |")
-    print("|---:|---:|---:|---:|---:|")
+    primary_rows = [("changing", candidate, baseline) for baseline in ("yoked", "continuous", "frozen")]
+    if recurrence:
+        primary_rows.insert(0, ("changing", candidate, "early_plastic"))
+    primary_rows.append(("stable", candidate, "continuous"))
+    titles = [f"{panel.capitalize()} {policy} minus {baseline}" for panel, policy, baseline in primary_rows]
+    print("| Seed | " + " | ".join(titles) + " |")
+    print("|" + "---:|" * (len(titles) + 1))
     for i, seed in enumerate(seeds):
-        values = [effects["changing", "observable", baseline][i] for baseline in ("yoked", "continuous", "frozen")]
-        values.append(effects["stable", "observable", "continuous"][i])
+        values = [effects[row][i] for row in primary_rows]
         print(f"| {seed} | " + " | ".join(pp(value) for value in values) + " |")
 
     print("\n## Timing and switch windows\n")
-    print("| Policy | Changing resets | Resets in switch windows | Switches covered | "
+    extra_coverage = "Switches covered in first six | " if recurrence else ""
+    print(f"| Policy | Changing resets | Resets in switch windows | {extra_coverage}Switches covered | "
           "Stable resets per 1,000 choices |")
-    print("|---|---:|---:|---:|---:|")
-    for mode in ("observable", "yoked", "oracle"):
+    print("|---|" + "---:|" * (5 if recurrence else 4))
+    timed_modes = ("observable", *EARLY_MODES, "yoked", "oracle") if recurrence else ("observable", "yoked", "oracle")
+    for mode in timed_modes:
         changing = alarms["changing", mode]
         stable = alarms["stable", mode]
-        print(f"| {mode} | {changing['resets']:,} | {changing['aligned']:,} | "
+        first_six = f"{changing['covered_first_six']:,}/{changing['switches']:,} | " if recurrence else ""
+        print(f"| {mode} | {changing['resets']:,} | {changing['aligned']:,} | {first_six}"
               f"{changing['covered']:,}/{changing['switches']:,} | {1000 * stable['resets'] / stable['choices']:.2f} |")
     print("\n| Policy | Optimal choices in first six after switch | Optimal choices in last six of switched block |")
     print("|---|---:|---:|")
-    for mode in CONDITIONS:
+    for mode in conditions:
         count = alarms["changing", mode]
         window = QUARTER * count["switches"]
         if window:
@@ -228,5 +266,6 @@ if __name__ == "__main__":
     parser.add_argument("manifest", type=Path)
     parser.add_argument("cross_cells", type=Path)
     parser.add_argument("reset_cells", type=Path)
+    parser.add_argument("--recurrence", action="store_true", help="audit the registered early-recurrence matrix")
     args = parser.parse_args()
-    report(tomllib.loads(args.manifest.read_text()), args.cross_cells, args.reset_cells)
+    report(tomllib.loads(args.manifest.read_text()), args.cross_cells, args.reset_cells, args.recurrence)

@@ -51,11 +51,11 @@ using Matrix = std::array<ByRule, pilot_treatments.size()>;
 constexpr std::array<std::size_t, 2> reward_arms{2, 3};
 constexpr std::array feedback_names{"frozen", "reward_modulated", "sham"};
 constexpr std::array<std::uint64_t, 2> reset_panels{20480, 20481};
+constexpr std::array<std::uint64_t, 2> recurrence_panels{21504, 21505};
 using BlockPanels = std::array<detail::BlockAssessment, panel_names.size()>;
 using BlockDonors = std::array<BlockPanels, reward_arms.size()>;
 using BlockMatrix = std::array<BlockDonors, reward_arms.size()>;
 using ResetControls = std::array<std::array<detail::ResetTrial, panel_names.size()>, reward_arms.size()>;
-using ResetMatrix = std::array<std::array<std::vector<detail::ResetLifetime>, panel_names.size()>, reward_arms.size()>;
 using StateMatrix = std::array<std::array<std::vector<detail::StateLifetime>, panel_names.size()>, reward_arms.size()>;
 
 std::vector<std::string> csv_fields(const std::string& line) {
@@ -324,17 +324,6 @@ ResetControls evaluate_reset_controls(const ArchiveCase& source, std::uint32_t s
     return controls;
 }
 
-ResetMatrix evaluate_resets(const ArchiveCase& source) {
-    ResetMatrix matrix{};
-    for (std::size_t o = 0; o < reward_arms.size(); ++o) {
-        for (std::size_t p = 0; p < panel_names.size(); ++p) {
-            matrix[o][p] = detail::assess_resets(source.winners[reward_arms[o]].candidate.genome, source.spec.seed,
-                                                reset_panels[p], fixed_mapping(source.spec.seed, p));
-        }
-    }
-    return matrix;
-}
-
 void write_reset_steps(std::ostream& out, const std::vector<std::uint32_t>& steps) {
     for (std::size_t i = 0; i < steps.size(); ++i) {
         out << (i == 0 ? "" : "|") << steps[i];
@@ -351,7 +340,7 @@ void write_reset_result(std::ostream& out, const detail::ResetTrial& trial) {
         << work.sham_draws << ',' << trial.detector_observations << ',' << trial.schedule_draws << ','
         << trial.reset_edges << ',' << trial.yoke_offset << ',';
     write_reset_steps(out, trial.reset_steps);
-    out << ',' << trial.feedback_tape << '\n';
+    out << ',' << trial.feedback_tape;
 }
 
 constexpr auto reset_rows_per_source = 1 + detail::reset_lifetimes * detail::reset_policy_names.size();
@@ -490,7 +479,12 @@ void write_e03_blocks(const fs::path& directory, const fs::path& cross_cells, st
     }
 }
 
-void write_e03_resets(const fs::path& directory, const fs::path& cross_cells, std::ostream& out, std::uint32_t workers) {
+namespace {
+
+template<std::size_t N, class Assess>
+void write_reset_matrix(const fs::path& directory, const fs::path& cross_cells, std::ostream& out,
+                        std::uint32_t workers, const std::array<std::uint64_t, panel_names.size()>& panels,
+                        const std::array<const char*, N>& conditions, Assess assess, bool log_activations) {
     detail::check_workers(workers);
     const auto [stable_lifetimes, sources] = load_complete_archive(directory);
     const auto saved = read_table(cross_cells, sources.size() * pilot_treatments.size() *
@@ -500,12 +494,25 @@ void write_e03_resets(const fs::path& directory, const fs::path& cross_cells, st
         return evaluate_reset_controls(sources[id], stable_lifetimes, id, saved);
     });
     const auto matrices = detail::evaluate_ordered(count, workers, [&](auto id) {
-        return evaluate_resets(sources[id]);
+        using Lifetimes = std::vector<std::array<detail::ResetTrial, N>>;
+        std::array<std::array<Lifetimes, panel_names.size()>, reward_arms.size()> matrix{};
+        const auto& source = sources[id];
+        for (std::size_t o = 0; o < reward_arms.size(); ++o) {
+            const auto& genome = source.winners[reward_arms[o]].candidate.genome;
+            for (std::size_t p = 0; p < panel_names.size(); ++p) {
+                matrix[o][p] = assess(genome, source.spec.seed, panels[p], fixed_mapping(source.spec.seed, p));
+            }
+        }
+        return matrix;
     });
     out << "case,seed,origin,panel,condition,lifetime,winner,choices,suboptimal,rewards,"
            "early_choices,early_suboptimal,late_choices,late_suboptimal,trajectory,changed_weights,sign_trajectory,"
            "syn_ops,neuron_ops,plastic_ops,sign_draws,detector_observations,schedule_draws,reset_edges,"
-           "yoke_offset,reset_steps,feedback_tape\n";
+           "yoke_offset,reset_steps,feedback_tape";
+    if (log_activations) {
+        out << ",activation_writes";
+    }
+    out << '\n';
     for (std::size_t id = 0; id < sources.size(); ++id) {
         for (std::size_t o = 0; o < reward_arms.size(); ++o) {
             const auto origin = reward_arms[o];
@@ -521,16 +528,36 @@ void write_e03_resets(const fs::path& directory, const fs::path& cross_cells, st
                     }
                     out << ',' << sources[id].winners[origin].candidate.id << ',';
                     write_reset_result(out, trial);
+                    if (log_activations) {
+                        out << ',' << trial.activation_writes;
+                    }
+                    out << '\n';
                 };
                 write_trial("archive_control", {}, controls[id][o][p]);
                 for (std::uint32_t life = 0; life < detail::reset_lifetimes; ++life) {
-                    for (std::size_t mode = 0; mode < detail::reset_policy_names.size(); ++mode) {
-                        write_trial(detail::reset_policy_names[mode], life, matrices[id][o][p][life][mode]);
+                    for (std::size_t mode = 0; mode < conditions.size(); ++mode) {
+                        write_trial(conditions[mode], life, matrices[id][o][p][life][mode]);
                     }
                 }
             }
         }
     }
+    if (!out) {
+        throw std::runtime_error("could not write E03 reset results");
+    }
+}
+
+} // namespace
+
+void write_e03_resets(const fs::path& directory, const fs::path& cross_cells, std::ostream& out, std::uint32_t workers) {
+    write_reset_matrix(directory, cross_cells, out, workers, reset_panels, detail::reset_policy_names,
+                       detail::assess_resets, false);
+}
+
+void write_e03_recurrence(const fs::path& directory, const fs::path& cross_cells, std::ostream& out,
+                          std::uint32_t workers) {
+    write_reset_matrix(directory, cross_cells, out, workers, recurrence_panels, detail::recurrence_policy_names,
+                       detail::assess_recurrence, true);
 }
 
 void write_e03_switch_state(const fs::path& directory, const fs::path& reset_cells, std::ostream& out,

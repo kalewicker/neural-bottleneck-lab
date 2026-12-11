@@ -15,8 +15,9 @@ def fold(word, *coordinates):
     return word
 
 
-def sign_bits(seed, panel, lifetime):
-    state = fold(mix(seed ^ 0xF6A7692EB81E4A13), PANELS[panel], lifetime)
+def sign_bits(seed, panel, lifetime, panel_key=None):
+    key = PANELS[panel] if panel_key is None else panel_key
+    state = fold(mix(seed ^ 0xF6A7692EB81E4A13), key, lifetime)
     for _ in range(STEPS):
         state += STRIDE
         yield mix(state) & 1
@@ -29,8 +30,8 @@ def sign_fingerprint(bits):
     return word
 
 
-def panel_tape(seed, panel, lifetime):
-    key = PANELS[panel]
+def panel_tape(seed, panel, lifetime, panel_key=None):
+    key = PANELS[panel] if panel_key is None else panel_key
     mapping_key = fold(mix(seed ^ 1), key, lifetime)
     reward_key = fold(mix(seed ^ 2), key, lifetime)
     mappings = [fold(mapping_key, block, 0, 0, 0) & 1 if panel == "changing" else seed & 1
@@ -48,7 +49,7 @@ def panel_tape(seed, panel, lifetime):
                 word = fold(reward_key, block, choice, attempt, arm)
             reward_words.append(word % 5 < (4 if arm == mappings[block] else 1))
         potentials.append(reward_words)
-    return mappings, switches, potentials, sign_fingerprint(sign_bits(seed, panel, lifetime))
+    return mappings, switches, potentials, sign_fingerprint(sign_bits(seed, panel, lifetime, key))
 
 
 def detector_state(state, symbol):
@@ -65,4 +66,20 @@ def observable_steps(tape, state=(0, 0)):
         state = detector_state(state, symbol)
         if accepted and state[1] != accepted and step < len(tape):
             schedule.append(step)
+    return schedule
+
+
+def uncertainty_steps(tape):
+    schedule = []
+    state = (0, 0)
+    ready = False
+    for step, symbol in enumerate(tape, 1):
+        state = detector_state(state, symbol)
+        evidence = state[0]
+        if abs(evidence) == 3:
+            ready = True
+        elif evidence == 0 and ready:
+            ready = False
+            if step < len(tape):
+                schedule.append(step)
     return schedule
