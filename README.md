@@ -68,6 +68,8 @@ Matched six-choice probes show that an immediate plastic reset helps after a swi
 
 An action-and-reward trigger for clearing recurrence improved full-lifetime optimal choices by 0.76 points over early plastic reset alone. The joint policy gained 2.38 points over frozen weights, below the five-point replication requirement. [Whole-lifetime recurrence reset diagnosis](docs/e03-recurrence-closeout.md)
 
+Advancing the same resets to the true switch times recovered 3.26 points of changing-context accuracy. Removing unmatched resets restored 2.13 points of stable expected reward. [Reset timing diagnosis](docs/e03-reset-timing-closeout.md)
+
 ## T02 task and readouts
 
 The public manifest schedules 64 paired lifetimes of eight blocks of 24 choices. Each hidden mapping is an independent pseudorandom draw. Reward probabilities are 0.8 and 0.2. A potential reward is determined by seed, panel, lifetime, block, choice, and arm. A policy's path through earlier choices therefore cannot change the reward it receives after reconverging with another policy. All neural policies receive a constant channel and a one-hot encoding of the previous action and reward. Feedback arrives after the action, and block boundaries preserve state and carry no observation cue.
