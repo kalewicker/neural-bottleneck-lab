@@ -115,8 +115,9 @@ struct Choice {
 };
 
 Choice take_choice(RateNetwork& net, Bandit& env, Random& signs, Treatment treatment, bool learn,
-                   bool neutral_input = false) {
-    const auto arm = net.act(neutral_input ? neutral_observation : env.observation());
+                   bool neutral_input = false, std::optional<std::size_t> omitted_synapse = {}) {
+    const auto& input = neutral_input ? neutral_observation : env.observation();
+    const auto arm = omitted_synapse ? net.act_without_synapse(input, *omitted_synapse) : net.act(input);
     const bool suboptimal = arm != env.best_arm();
     const bool reward = env.step(arm);
     // Both reward arms consume the same sign stream. Observations use the true reward.
@@ -231,8 +232,16 @@ Genome add_evidence_readout(Genome genome, float gain) {
     return genome;
 }
 
+enum class GateMask { none, conflict, scheduled, oracle };
+
+struct GateRouting {
+    GateMask mask{GateMask::none};
+    std::string_view tape{};
+};
+
 ReadoutTrial run_readout_lifetime(RateNetwork& net, const Genome& genome, BanditKey key,
-                                 std::optional<Arm> fixed_mapping, Treatment treatment, bool has_gate = true) {
+                                 std::optional<Arm> fixed_mapping, Treatment treatment, bool has_gate = true,
+                                 GateRouting routing = {}) {
     net.reset_lifetime();
     Bandit env(key, reset_shape, fixed_mapping);
     auto signs = sign_stream(key.seed, key.panel, key.lifetime);
@@ -242,8 +251,41 @@ ReadoutTrial run_readout_lifetime(RateNetwork& net, const Genome& genome, Bandit
         trial.initial_gate_bits = std::bit_cast<std::uint32_t>(genome.synapses.back().initial_weight);
     }
     trial.feedback_tape.reserve(reset_shape.blocks * reset_shape.choices);
-    while (!env.done()) {
-        const auto choice = take_choice(net, env, signs, treatment, learn);
+    if (routing.mask != GateMask::none) {
+        trial.mute_tape.reserve(reset_shape.blocks * reset_shape.choices);
+    }
+    std::optional<Arm> previous_mapping;
+    bool switched = false;
+    for (std::uint32_t step = 0; !env.done(); ++step) {
+        bool muted = false;
+        switch (routing.mask) {
+        case GateMask::none:
+            break;
+        case GateMask::conflict: {
+            const auto& observation = env.observation();
+            const auto vote = observation[2] + observation[3] - observation[1] - observation[4];
+            muted = vote * net.activations().back() < 0.0F;
+            ++trial.conflict_checks;
+            break;
+        }
+        case GateMask::scheduled:
+            muted = routing.tape[step] == '1';
+            break;
+        case GateMask::oracle:
+            if (step % reset_shape.choices == 0) {
+                const auto mapping = env.best_arm();
+                switched = previous_mapping && *previous_mapping != mapping;
+                previous_mapping = mapping;
+            }
+            muted = switched && step % reset_shape.choices < state_probe_choices;
+            break;
+        }
+        if (routing.mask != GateMask::none) {
+            trial.mute_tape.push_back(muted ? '1' : '0');
+            trial.muted_choices += muted;
+        }
+        const auto omission = muted ? std::optional{genome.synapses.size() - 1} : std::nullopt;
+        const auto choice = take_choice(net, env, signs, treatment, learn, false, omission);
         record_choice(trial.score, choice, reset_shape.choices, true, learn);
         if (trial.score.tally.choices == 2) {
             trial.first_two = trial.score.trajectory;
@@ -264,6 +306,7 @@ ReadoutTrial run_readout_lifetime(RateNetwork& net, const Genome& genome, Bandit
         }
     }
     trial.work = assessment_work(net, trial.score.tally.choices, treatment, learn);
+    trial.work.syn_ops -= trial.muted_choices;
     return trial;
 }
 
@@ -695,6 +738,48 @@ std::vector<GateTransferLifetime> assess_gate_transfer(const Genome& genome, std
                 zero_frozen.first_three != zero_learning.first_three ||
                 reward_frozen.first_three != reward_learning.first_three) {
                 throw std::logic_error("E03 gate transfer changed a protected motor prefix");
+            }
+        }
+    }
+    return result;
+}
+
+std::vector<GateRoutingLifetime> assess_gate_routing(const Genome& genome, std::uint64_t seed,
+                                                    std::uint64_t donor_panel, Arm donor_arm,
+                                                    const std::array<std::uint64_t, 2>& target_panels) {
+    const auto zero = add_evidence_readout(genome, 0.0F);
+    const auto continuous = with_treatment(genome, Treatment::reward_modulated);
+    constexpr auto frozen = Treatment::static_policy;
+    constexpr auto learning = Treatment::reward_modulated;
+    constexpr auto eligible_choices = reset_shape.blocks * reset_shape.choices - 1;
+    RateNetwork zero_net(zero), continuous_net(continuous);
+    const auto reversed_arm = donor_arm == Arm::left ? Arm::right : Arm::left;
+    auto transferred = zero;
+    std::vector<GateRoutingLifetime> result(reset_lifetimes);
+    for (std::uint32_t life = 0; life < reset_lifetimes; ++life) {
+        auto& [donor, targets] = result[life];
+        donor = run_readout_lifetime(zero_net, zero, {seed, donor_panel, life}, donor_arm, learning);
+        transferred.synapses.back().initial_weight = std::bit_cast<float>(donor.gate_bits);
+        RateNetwork net(transferred);
+        for (std::size_t panel = 0; panel < target_panels.size(); ++panel) {
+            const BanditKey key{seed, target_panels[panel], life};
+            const auto mapping = panel == 0 ? std::optional<Arm>{} : reversed_arm;
+            auto& [zero_frozen, always, conflict, yoked, oracle, intact] = targets[panel];
+            zero_frozen = run_readout_lifetime(zero_net, zero, key, mapping, frozen);
+            always = run_readout_lifetime(net, transferred, key, mapping, frozen);
+            conflict = run_readout_lifetime(net, transferred, key, mapping, frozen, true, {GateMask::conflict});
+            oracle = run_readout_lifetime(net, transferred, key, mapping, frozen, true, {GateMask::oracle});
+            intact = run_readout_lifetime(continuous_net, continuous, key, mapping, learning, false);
+
+            const auto offset = yoke_offset(seed, key.panel, life, eligible_choices);
+            auto tape = conflict.mute_tape;
+            std::rotate(tape.begin() + 1, tape.end() - offset, tape.end());
+            yoked = run_readout_lifetime(net, transferred, key, mapping, frozen, true, {GateMask::scheduled, tape});
+            yoked.schedule_draws = 1;
+            yoked.mute_offset = offset;
+            const auto edited = std::span(targets[panel]).first(targets[panel].size() - 1);
+            if (!std::ranges::all_of(edited, [&](const auto& trial) { return trial.first_two == always.first_two; })) {
+                throw std::logic_error("E03 gate routing changed a protected motor prefix");
             }
         }
     }

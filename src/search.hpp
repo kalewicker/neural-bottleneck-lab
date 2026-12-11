@@ -97,7 +97,8 @@ struct ReadoutTrial {
     SearchWork work;
     std::uint64_t first_two{}, first_three{}, gate_trajectory{};
     std::uint32_t gate_bits{}, initial_gate_bits{};
-    std::string feedback_tape;
+    std::uint32_t muted_choices{}, conflict_checks{}, schedule_draws{}, mute_offset{};
+    std::string feedback_tape, mute_tape;
 };
 
 using ReadoutLifetime = std::array<ReadoutTrial, readout_policy_names.size()>;
@@ -109,6 +110,15 @@ inline constexpr std::array gate_transfer_policy_names{
 struct GateTransferLifetime {
     std::array<ReadoutTrial, 2> donors;
     std::array<std::array<ReadoutTrial, gate_transfer_policy_names.size()>, 2> targets;
+};
+
+inline constexpr std::array gate_routing_policy_names{
+    "zero_frozen", "always", "conflict", "yoked", "oracle", "continuous"
+};
+
+struct GateRoutingLifetime {
+    ReadoutTrial donor;
+    std::array<std::array<ReadoutTrial, gate_routing_policy_names.size()>, 2> targets;
 };
 
 inline constexpr std::uint32_t state_probe_choices = reset_shape.choices / 4;
@@ -184,6 +194,9 @@ std::vector<ReadoutLifetime> assess_evidence_readout(const Genome& genome, std::
 std::vector<GateTransferLifetime> assess_gate_transfer(const Genome& genome, std::uint64_t seed,
                                                       std::uint64_t donor_panel, Arm donor_arm,
                                                       const std::array<std::uint64_t, 2>& target_panels);
+std::vector<GateRoutingLifetime> assess_gate_routing(const Genome& genome, std::uint64_t seed,
+                                                    std::uint64_t donor_panel, Arm donor_arm,
+                                                    const std::array<std::uint64_t, 2>& target_panels);
 std::vector<StateLifetime> assess_switch_state(const Genome& genome, std::uint64_t seed, std::uint64_t panel,
                                               std::optional<Arm> fixed_mapping);
 Selection evaluate_population(const Population& population, const SearchSpec& spec,

@@ -8,6 +8,7 @@ PANELS = {"changing": 20480, "stable": 20481}
 RECURRENCE_PANELS = {"changing": 21504, "stable": 21505}
 ATTENUATION_PANELS = {"changing": 22528, "stable": 22529}
 GATE_TRANSFER_PANELS = {"changing": 23552, "stable": 23553}
+GATE_ROUTING_PANELS = {"changing": 24576, "stable": 24577}
 LIFETIMES, BLOCKS, CHOICES = 64, 8, 24
 STEPS = BLOCKS * CHOICES
 
@@ -40,6 +41,17 @@ def sign_fingerprint(bits):
     for bit in bits:
         word = fold(word, bit)
     return word
+
+
+def rotation_offset(seed, panel_key, lifetime):
+    state = fold(mix(seed ^ 0x8F37A420D1CB695E), panel_key, lifetime)
+    bound = STEPS - 2
+    threshold = (1 << 64) % bound
+    while True:
+        state += STRIDE
+        word = mix(state)
+        if word >= threshold:
+            return 1 + word % bound
 
 
 def bandit_draws(seed, panel, lifetime, panel_key=None, fixed_arm=None):

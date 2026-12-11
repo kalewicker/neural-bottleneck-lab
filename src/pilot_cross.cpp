@@ -54,6 +54,7 @@ constexpr std::array<std::uint64_t, 2> reset_panels{20480, 20481};
 constexpr std::array<std::uint64_t, 2> recurrence_panels{21504, 21505};
 constexpr std::array<std::uint64_t, 2> attenuation_panels{22528, 22529};
 constexpr std::array<std::uint64_t, 2> gate_transfer_panels{23552, 23553};
+constexpr std::array<std::uint64_t, 2> gate_routing_panels{24576, 24577};
 constexpr std::array gate_donors{"reward", "sham"};
 using BlockPanels = std::array<detail::BlockAssessment, panel_names.size()>;
 using BlockDonors = std::array<BlockPanels, reward_arms.size()>;
@@ -63,6 +64,7 @@ using StateMatrix = std::array<std::array<std::vector<detail::StateLifetime>, pa
 using TimingMatrix = std::array<std::array<std::vector<detail::ResetTimingLifetime>, panel_names.size()>, reward_arms.size()>;
 using ReadoutMatrix = std::array<std::array<std::vector<detail::ReadoutLifetime>, panel_names.size()>, reward_arms.size()>;
 using GateTransferMatrix = std::array<std::vector<detail::GateTransferLifetime>, reward_arms.size()>;
+using GateRoutingMatrix = std::array<std::vector<detail::GateRoutingLifetime>, reward_arms.size()>;
 
 std::vector<std::string> csv_fields(const std::string& line) {
     std::vector<std::string> fields;
@@ -360,13 +362,34 @@ void write_score_work(std::ostream& out, const Score& score, const SearchWork& w
         << work.sham_draws;
 }
 
-void write_readout_result(std::ostream& out, const detail::ReadoutTrial& trial, bool log_start) {
+enum class ReadoutLog { evidence, transfer, routing };
+
+void write_readout_header(std::ostream& out, ReadoutLog log) {
+    out << "case,seed,origin,panel,condition,lifetime,winner,choices,suboptimal,rewards,"
+           "early_choices,early_suboptimal,late_choices,late_suboptimal,trajectory,changed_weights,"
+           "sign_trajectory,syn_ops,neuron_ops,plastic_ops,sign_draws,first_two,first_three,gate_bits,gate_trajectory";
+    if (log != ReadoutLog::evidence) {
+        out << ",initial_gate_bits";
+    }
+    out << ",feedback_tape";
+    if (log == ReadoutLog::routing) {
+        out << ",muted_choices,conflict_checks,schedule_draws,mute_offset,mute_tape";
+    }
+    out << '\n';
+}
+
+void write_readout_result(std::ostream& out, const detail::ReadoutTrial& trial, ReadoutLog log) {
     write_score_work(out, trial.score, trial.work);
     out << ',' << trial.first_two << ',' << trial.first_three << ',' << trial.gate_bits << ',' << trial.gate_trajectory;
-    if (log_start) {
+    if (log != ReadoutLog::evidence) {
         out << ',' << trial.initial_gate_bits;
     }
-    out << ',' << trial.feedback_tape << '\n';
+    out << ',' << trial.feedback_tape;
+    if (log == ReadoutLog::routing) {
+        out << ',' << trial.muted_choices << ',' << trial.conflict_checks << ',' << trial.schedule_draws
+            << ',' << trial.mute_offset << ',' << trial.mute_tape;
+    }
+    out << '\n';
 }
 
 void write_reset_result(std::ostream& out, const detail::ResetTrial& trial, ResetLog log) {
@@ -506,6 +529,17 @@ ReadoutMatrix evaluate_evidence_readout(const ArchiveCase& source, std::uint32_t
     return matrix;
 }
 
+void check_gate_donor(const detail::ReadoutTrial& observed, const Row& row) {
+    if (!matches_score(observed.score, row) || observed.feedback_tape != row.at("feedback_tape") ||
+        observed.first_two != number(row, "first_two") || observed.first_three != number(row, "first_three") ||
+        observed.gate_bits != number(row, "gate_bits") || observed.gate_trajectory != number(row, "gate_trajectory") ||
+        observed.work.syn_ops != number(row, "syn_ops") || observed.work.neuron_ops != number(row, "neuron_ops") ||
+        observed.work.plastic_ops != number(row, "plastic_ops") || observed.work.sham_draws != number(row, "sign_draws")) {
+        throw std::runtime_error("E03 gate donor differs from its archive at case " + row.at("case") +
+                                 "/" + row.at("origin") + "/" + row.at("lifetime") + "/" + row.at("condition"));
+    }
+}
+
 GateTransferMatrix evaluate_gate_transfer(const ArchiveCase& source, std::uint32_t stable_lifetimes, std::size_t id,
                                          const std::vector<Row>& saved) {
     check_reset_geometry(source, stable_lifetimes);
@@ -522,16 +556,28 @@ GateTransferMatrix evaluate_gate_transfer(const ArchiveCase& source, std::uint32
             for (std::size_t donor = 0; donor < gate_donors.size(); ++donor) {
                 const auto& row = saved[(offset + life) * detail::readout_policy_names.size() + donor + 1];
                 check_reset_position(row, source, id, origin, stable, life, gate_donors[donor]);
-                const auto& observed = lifetimes[life].donors[donor];
-                if (!matches_score(observed.score, row) || observed.feedback_tape != row.at("feedback_tape") ||
-                    observed.first_two != number(row, "first_two") || observed.first_three != number(row, "first_three") ||
-                    observed.gate_bits != number(row, "gate_bits") || observed.gate_trajectory != number(row, "gate_trajectory") ||
-                    observed.work.syn_ops != number(row, "syn_ops") || observed.work.neuron_ops != number(row, "neuron_ops") ||
-                    observed.work.plastic_ops != number(row, "plastic_ops") || observed.work.sham_draws != number(row, "sign_draws")) {
-                    throw std::runtime_error("E03 gate donor differs from its archive at case " + row.at("case") +
-                                             "/" + row.at("origin") + "/" + row.at("lifetime") + "/" + row.at("condition"));
-                }
+                check_gate_donor(lifetimes[life].donors[donor], row);
             }
+        }
+    }
+    return matrix;
+}
+
+GateRoutingMatrix evaluate_gate_routing(const ArchiveCase& source, std::uint32_t stable_lifetimes, std::size_t id,
+                                       const std::vector<Row>& saved) {
+    check_reset_geometry(source, stable_lifetimes);
+    GateRoutingMatrix matrix{};
+    const auto donor_arm = *fixed_mapping(source.spec.seed, stable);
+    for (std::size_t o = 0; o < reward_arms.size(); ++o) {
+        const auto origin = reward_arms[o];
+        auto& lifetimes = matrix[o];
+        lifetimes = detail::assess_gate_routing(source.winners[origin].candidate.genome, source.spec.seed,
+                                               attenuation_panels[stable], donor_arm, gate_routing_panels);
+        const auto offset = ((id * reward_arms.size() + o) * panel_names.size() + stable) * detail::reset_lifetimes;
+        for (std::size_t life = 0; life < lifetimes.size(); ++life) {
+            const auto& row = saved[(offset + life) * detail::readout_policy_names.size() + 1];
+            check_reset_position(row, source, id, origin, stable, life, "reward");
+            check_gate_donor(lifetimes[life].donor, row);
         }
     }
     return matrix;
@@ -702,10 +748,7 @@ void write_e03_evidence_readout(const fs::path& directory, const fs::path& atten
     const auto matrices = detail::evaluate_ordered(static_cast<std::uint32_t>(sources.size()), workers, [&](auto id) {
         return evaluate_evidence_readout(sources[id], stable_lifetimes, id, saved);
     });
-    out << "case,seed,origin,panel,condition,lifetime,winner,choices,suboptimal,rewards,"
-           "early_choices,early_suboptimal,late_choices,late_suboptimal,trajectory,changed_weights,"
-           "sign_trajectory,syn_ops,neuron_ops,plastic_ops,sign_draws,first_two,first_three,"
-           "gate_bits,gate_trajectory,feedback_tape\n";
+    write_readout_header(out, ReadoutLog::evidence);
     for (std::size_t id = 0; id < sources.size(); ++id) {
         const auto& source = sources[id];
         for (std::size_t o = 0; o < reward_arms.size(); ++o) {
@@ -718,7 +761,7 @@ void write_e03_evidence_readout(const fs::path& directory, const fs::path& atten
                         out << id << ',' << source.spec.seed << ',' << pilot_treatment_names[origin] << ','
                             << panel_names[p] << ',' << detail::readout_policy_names[mode] << ',' << life << ','
                             << source.winners[origin].candidate.id << ',';
-                        write_readout_result(out, trial, false);
+                        write_readout_result(out, trial, ReadoutLog::evidence);
                     }
                 }
             }
@@ -739,10 +782,7 @@ void write_e03_gate_transfer(const fs::path& directory, const fs::path& readout_
     const auto matrices = detail::evaluate_ordered(static_cast<std::uint32_t>(sources.size()), workers, [&](auto id) {
         return evaluate_gate_transfer(sources[id], stable_lifetimes, id, saved);
     });
-    out << "case,seed,origin,panel,condition,lifetime,winner,choices,suboptimal,rewards,"
-           "early_choices,early_suboptimal,late_choices,late_suboptimal,trajectory,changed_weights,"
-           "sign_trajectory,syn_ops,neuron_ops,plastic_ops,sign_draws,first_two,first_three,"
-           "gate_bits,gate_trajectory,initial_gate_bits,feedback_tape\n";
+    write_readout_header(out, ReadoutLog::transfer);
     for (std::size_t id = 0; id < sources.size(); ++id) {
         const auto& source = sources[id];
         for (std::size_t o = 0; o < reward_arms.size(); ++o) {
@@ -753,7 +793,7 @@ void write_e03_gate_transfer(const fs::path& directory, const fs::path& readout_
                                              const detail::ReadoutTrial& trial) {
                     out << id << ',' << source.spec.seed << ',' << pilot_treatment_names[origin] << ','
                         << panel << ',' << condition << ',' << life << ',' << source.winners[origin].candidate.id << ',';
-                    write_readout_result(out, trial, true);
+                    write_readout_result(out, trial, ReadoutLog::transfer);
                 };
                 for (std::size_t donor = 0; donor < gate_donors.size(); ++donor) {
                     write_trial("donor", gate_donors[donor], lifetimes[life].donors[donor]);
@@ -768,6 +808,43 @@ void write_e03_gate_transfer(const fs::path& directory, const fs::path& readout_
     }
     if (!out) {
         throw std::runtime_error("could not write E03 gate transfer results");
+    }
+}
+
+void write_e03_gate_routing(const fs::path& directory, const fs::path& readout_cells, std::ostream& out,
+                            std::uint32_t workers) {
+    detail::check_workers(workers);
+    const auto [stable_lifetimes, sources] = load_complete_archive(directory);
+    const auto count = sources.size() * reward_arms.size() * panel_names.size() *
+                       detail::reset_lifetimes * detail::readout_policy_names.size();
+    const auto saved = read_table(readout_cells, count, count * 1024 + 4096);
+    const auto matrices = detail::evaluate_ordered(static_cast<std::uint32_t>(sources.size()), workers, [&](auto id) {
+        return evaluate_gate_routing(sources[id], stable_lifetimes, id, saved);
+    });
+    write_readout_header(out, ReadoutLog::routing);
+    for (std::size_t id = 0; id < sources.size(); ++id) {
+        const auto& source = sources[id];
+        for (std::size_t o = 0; o < reward_arms.size(); ++o) {
+            const auto origin = reward_arms[o];
+            const auto& lifetimes = matrices[id][o];
+            for (std::size_t life = 0; life < lifetimes.size(); ++life) {
+                const auto write_trial = [&](std::string_view panel, std::string_view condition,
+                                             const detail::ReadoutTrial& trial) {
+                    out << id << ',' << source.spec.seed << ',' << pilot_treatment_names[origin] << ','
+                        << panel << ',' << condition << ',' << life << ',' << source.winners[origin].candidate.id << ',';
+                    write_readout_result(out, trial, ReadoutLog::routing);
+                };
+                write_trial("donor", "reward", lifetimes[life].donor);
+                for (std::size_t p = 0; p < panel_names.size(); ++p) {
+                    for (std::size_t mode = 0; mode < detail::gate_routing_policy_names.size(); ++mode) {
+                        write_trial(panel_names[p], detail::gate_routing_policy_names[mode], lifetimes[life].targets[p][mode]);
+                    }
+                }
+            }
+        }
+    }
+    if (!out) {
+        throw std::runtime_error("could not write E03 gate routing results");
     }
 }
 

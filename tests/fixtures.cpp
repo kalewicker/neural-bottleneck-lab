@@ -144,6 +144,14 @@ void rate_contract() {
     reject([&] { net.scale_recurrence(1.1F); }, "out-of-range recurrence gain succeeded");
     net.reset_lifetime();
     require(net.output() == std::array{0.0F, 0.0F}, "lifetime reset retained activations");
+    reject([&] { net.act_without_synapse(std::array{0.5F}, 3); }, "invalid omitted synapse succeeded");
+    net.act_without_synapse(std::array{0.5F}, 0);
+    require(net.output() == std::array{0.0F, 0.0F} && net.weights().front() == 1.0F,
+            "omission retained the forward contribution or modified the weight");
+    net.feedback(false);
+    net.act(std::array{0.5F});
+    require(net.output() == std::array{0.5F, 0.0F}, "synapse did not return on the next forward pass");
+    net.feedback(false);
 
     const Rule plastic{.eta = 0.05F, .trace_decay = 0.5F, .weight_decay = 0.1F, .pre = 1.0F, .offset = 0.0F};
     RateNetwork learner({1, {linear, linear}, {{0, 0, 1, 0.0F, plastic}}, {1, 2}, 0.25F});
@@ -435,6 +443,11 @@ void e03_analysis_contract(const fs::path& manifest, const fs::path& scratch) {
     require(std::ranges::count(gate_transfer.str(), '\n') == 4 * 64 * (2 + 2 * 7) + 1 &&
             gate_transfer.str().find("gate_trajectory,initial_gate_bits,feedback_tape\n") != std::string::npos,
             "gate transfer lost a donor or target lifetime");
+    std::ostringstream gate_routing;
+    write_e03_gate_routing(run, readout_path, gate_routing, 2);
+    require(std::ranges::count(gate_routing.str(), '\n') == 4 * 64 * (1 + 2 * 6) + 1 &&
+            gate_routing.str().find("muted_choices,conflict_checks,schedule_draws,mute_offset,mute_tape\n")
+                != std::string::npos, "gate routing lost a lifetime or its mute schedule");
     auto changed_readout = evidence_readout.str();
     const auto donor = changed_readout.find("\n0,53101,reward_modulated,stable,reward,0,");
     require(donor != std::string::npos, "missing archived reward gate donor");
@@ -450,6 +463,10 @@ void e03_analysis_contract(const fs::path& manifest, const fs::path& scratch) {
     reject([&] { write_e03_gate_transfer(run, changed_readout_path, rejected_transfer, 2); },
            "gate transfer accepted a mismatched donor fingerprint");
     require(rejected_transfer.str().empty(), "gate transfer emitted outcomes after a donor mismatch");
+    std::ostringstream rejected_routing;
+    reject([&] { write_e03_gate_routing(run, changed_readout_path, rejected_routing, 2); },
+           "gate routing accepted a mismatched donor fingerprint");
+    require(rejected_routing.str().empty(), "gate routing emitted outcomes after a donor mismatch");
     auto changed_attenuation = attenuation.str();
     auto parent_trajectory = changed_attenuation.find("\n0,53101,reward_modulated,changing,frozen,0,");
     require(parent_trajectory != std::string::npos, "missing archived frozen readout parent");

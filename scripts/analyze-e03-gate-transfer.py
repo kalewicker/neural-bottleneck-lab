@@ -8,17 +8,14 @@ from pathlib import Path
 from statistics import mean
 import tomllib
 
-from e03_readout_replay import WINDOW, count_score, gate_trace, gate_value
-from e03_reset_replay import (ATTENUATION_PANELS, CHOICES, GATE_TRANSFER_PANELS, LIFETIMES, ORIGINS, STEPS,
-                              assessment_seeds, bandit_draws, read_bandit_tape, sign_bits, sign_fingerprint)
+from e03_readout_replay import draws, gate_value, verify_readout_trial
+from e03_reset_replay import ATTENUATION_PANELS, GATE_TRANSFER_PANELS, LIFETIMES, ORIGINS, STEPS, assessment_seeds
 from e03_statistics import index_rows, percentile_bounds, pp, require, resamples, rows
 
 
 DONORS = ("reward", "sham")
 MODES = ("zero_frozen", "zero_learning", "reward_frozen", "reward_learning", "sham_frozen", "fixed", "continuous")
 KEY = ("case", "origin", "panel", "lifetime", "condition")
-FIRST = tuple(i for i in range(STEPS) if i % CHOICES < WINDOW)
-LAST = tuple(i for i in range(STEPS) if i % CHOICES >= CHOICES - WINDOW)
 FIXED_GAIN = 0x40000000
 CONTRASTS = (
     ("reward_frozen", "sham_frozen"), ("reward_frozen", "zero_frozen"), ("reward_frozen", "zero_learning"),
@@ -27,37 +24,11 @@ CONTRASTS = (
 )
 
 
-def draws(seed, panel, life, key, fixed_arm=None):
-    mappings, switches, potentials = bandit_draws(seed, panel, life, key, fixed_arm=fixed_arm)
-    bits = tuple(sign_bits(seed, panel, life, key))
-    return mappings, switches, potentials, bits, sign_fingerprint(bits)
-
-
 def validate_trial(row, seed, environment, key, initial_bits, neurons, inherited_edges):
-    mappings, switches, potentials, bits, signs = environment
     mode = key[-1]
-    has_gate = mode != "continuous"
     learns = mode in (*DONORS, "zero_learning", "reward_learning", "continuous")
-    tape = read_bandit_tape(row, seed, mappings, potentials, key)
-    counts = {
-        "choices": STEPS,
-        "syn_ops": STEPS * (inherited_edges + 6 if has_gate else inherited_edges),
-        "neuron_ops": STEPS * (neurons + int(has_gate)),
-        "plastic_ops": STEPS * (1 if has_gate else inherited_edges) if learns else 0,
-        "sign_draws": STEPS if learns else 0,
-    }
-    if has_gate:
-        gain, gate = gate_trace(tape, bits, gate_value(initial_bits), learns, mode == "sham")
-    else:
-        gain, gate = 0.0, {"gate_bits": 0, "gate_trajectory": 0}
-        require(0 <= int(row["changed_weights"]) <= inherited_edges, f"invalid inherited weight count at {key}")
-    profiles = {"early_choices": len(FIRST), "late_choices": len(LAST),
-                "early_suboptimal": sum(tape[i] // 2 != mappings[i // CHOICES] for i in FIRST),
-                "late_suboptimal": sum(tape[i] // 2 != mappings[i // CHOICES] for i in LAST)}
-    expected = {**counts, **gate, **profiles, "initial_gate_bits": initial_bits, "sign_trajectory": signs if learns else 0}
-    for field, value in expected.items():
-        require(int(row[field]) == value, f"{field} mismatch at {key}")
-    return counts, count_score(tape, mappings, switches), gain
+    return verify_readout_trial(row, seed, environment, key, initial_bits, neurons, inherited_edges,
+                                has_gate=mode != "continuous", learns=learns, sham=mode == "sham")
 
 
 def validate(manifest, readout_file, transfer_file):

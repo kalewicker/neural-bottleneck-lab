@@ -67,6 +67,17 @@ RateNetwork::RateNetwork(Genome genome) : genome_(std::move(genome)) {
 }
 
 Arm RateNetwork::act(std::span<const float> input) {
+    return act_with_omission(input, genome_.synapses.size());
+}
+
+Arm RateNetwork::act_without_synapse(std::span<const float> input, std::size_t slot) {
+    if (slot >= genome_.synapses.size()) {
+        throw std::invalid_argument("invalid omitted synapse slot");
+    }
+    return act_with_omission(input, slot);
+}
+
+Arm RateNetwork::act_with_omission(std::span<const float> input, std::size_t omitted) {
     require_boundary();
     if (input.size() != genome_.inputs || !std::ranges::all_of(input, [](float x) { return std::isfinite(x); })) {
         throw std::invalid_argument("invalid network observation");
@@ -75,9 +86,15 @@ Arm RateNetwork::act(std::span<const float> input) {
     for (std::size_t i = 0; i < sums_.size(); ++i) {
         sums_[i] = genome_.units[i].bias;
     }
-    for (std::size_t i = 0; i < genome_.synapses.size(); ++i) {
-        const auto& edge = genome_.synapses[i];
-        sums_[edge.target - genome_.inputs] += double(weights_[i]) * activations_[edge.source];
+    const auto accumulate = [&](std::size_t start, std::size_t stop) {
+        for (std::size_t i = start; i < stop; ++i) {
+            const auto& edge = genome_.synapses[i];
+            sums_[edge.target - genome_.inputs] += double(weights_[i]) * activations_[edge.source];
+        }
+    };
+    accumulate(0, omitted);
+    if (omitted < genome_.synapses.size()) {
+        accumulate(omitted + 1, genome_.synapses.size());
     }
     for (std::size_t i = 0; i < sums_.size(); ++i) {
         const auto node = genome_.inputs + i;

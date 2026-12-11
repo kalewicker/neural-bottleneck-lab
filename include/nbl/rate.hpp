@@ -3,6 +3,7 @@
 #include "nbl/bandit.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -51,6 +52,8 @@ class RateNetwork {
 public:
     explicit RateNetwork(Genome genome);
     Arm act(std::span<const float> input);
+    // Omit one synapse in sorted edge order during this forward pass.
+    Arm act_without_synapse(std::span<const float> input, std::size_t slot);
     void feedback(bool reward, bool learn = true);
     void reset_lifetime();
     void reset_plastic_state();
@@ -65,6 +68,7 @@ public:
     std::uint64_t plastic_count() const { return plastic_edges_.size(); }
 
 private:
+    Arm act_with_omission(std::span<const float> input, std::size_t omitted);
     void require_boundary() const;
     Genome genome_;
     std::vector<float> activations_;

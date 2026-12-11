@@ -10,8 +10,9 @@ from statistics import mean
 import tomllib
 
 from e03_reset_replay import (ATTENUATION_PANELS, BLOCKS, CHOICES, LIFETIMES, ORIGINS, PANELS, RECURRENCE_PANELS,
-                              STEPS, attenuation_tape, fold, observable_steps, panel_tape, uncertainty_steps)
-from e03_statistics import STRIDE, index_rows, mix, percentile_bounds, pp, require, resamples, rows
+                              STEPS, attenuation_tape, observable_steps, panel_tape, rotation_offset,
+                              uncertainty_steps)
+from e03_statistics import index_rows, percentile_bounds, pp, require, resamples, rows
 
 
 CONDITIONS = ("continuous", "observable", "yoked", "oracle", "frozen")
@@ -61,17 +62,6 @@ ATTENUATION = Design(
     clears=("confirmed_joint", "early_joint", "soft_confirmed", "soft_early", "yoked", "oracle"),
     attenuates=("soft_confirmed", "soft_early"), matched_baseline="confirmed_joint",
 )
-
-
-def rotation_offset(seed, panel_key, lifetime):
-    state = fold(mix(seed ^ 0x8F37A420D1CB695E), panel_key, lifetime)
-    bound = STEPS - 2
-    threshold = (1 << 64) % bound
-    while True:
-        state += STRIDE
-        word = mix(state)
-        if word >= threshold:
-            return 1 + word % bound
 
 
 def check_counts(row, expected, key):
