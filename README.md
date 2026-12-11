@@ -80,6 +80,8 @@ Transferring the learned weight into fresh lifetimes gained 5.86 points over sha
 
 Muting the transferred weight on feedback conflict gained 15.29 points over always-on and 10.16 points over the shifted mute schedule in the first six choices after a switch. Its full-lifetime gain over the zero gate was 2.85 points, below the five-point margin. [Transferred gate routing](docs/e03-gate-routing-closeout.md)
 
+Partitioning those saved mute schedules at known switches recovered 3.53 points over the full lifetime when outside-window mutes were removed. The retained early mutes gained 14.50 points over always-on in the first six choices after a switch. [Gate mask localization](docs/e03-gate-localization-closeout.md)
+
 ## T02 task and readouts
 
 The public manifest schedules 64 paired lifetimes of eight blocks of 24 choices. Each hidden mapping is an independent pseudorandom draw. Reward probabilities are 0.8 and 0.2. A potential reward is determined by seed, panel, lifetime, block, choice, and arm. A policy's path through earlier choices therefore cannot change the reward it receives after reconverging with another policy. All neural policies receive a constant channel and a one-hot encoding of the previous action and reward. Feedback arrives after the action, and block boundaries preserve state and carry no observation cue.
