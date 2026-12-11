@@ -81,6 +81,10 @@ struct ResetTrial {
 
 using ResetLifetime = std::array<ResetTrial, reset_policy_names.size()>;
 using RecurrenceLifetime = std::array<ResetTrial, recurrence_policy_names.size()>;
+inline constexpr std::array timing_policy_names{
+    "early_recurrence", "advanced", "matched", "matched_advanced", "oracle"
+};
+using ResetTimingLifetime = std::array<ResetTrial, timing_policy_names.size()>;
 
 inline constexpr std::uint32_t state_probe_choices = reset_shape.choices / 4;
 inline constexpr std::size_t reset_plastic = 1, clear_recurrence = 2, clear_observation = 4;
@@ -146,6 +150,8 @@ std::vector<ResetLifetime> assess_resets(const Genome& genome, std::uint64_t see
                                          std::optional<Arm> fixed_mapping);
 std::vector<RecurrenceLifetime> assess_recurrence(const Genome& genome, std::uint64_t seed, std::uint64_t panel,
                                                   std::optional<Arm> fixed_mapping);
+std::vector<ResetTimingLifetime> assess_reset_timing(const Genome& genome, std::uint64_t seed, std::uint64_t panel,
+                                                     std::optional<Arm> fixed_mapping);
 std::vector<StateLifetime> assess_switch_state(const Genome& genome, std::uint64_t seed, std::uint64_t panel,
                                               std::optional<Arm> fixed_mapping);
 Selection evaluate_population(const Population& population, const SearchSpec& spec,

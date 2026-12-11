@@ -28,6 +28,7 @@ constexpr auto usage =
     "nbl e03-blocks --run DIR --cross-cells FILE [--workers N]\n"
     "nbl e03-resets --run DIR --cross-cells FILE [--workers N]\n"
     "nbl e03-recurrence --run DIR --cross-cells FILE [--workers N]\n"
+    "nbl e03-reset-timing --run DIR --recurrence-cells FILE [--workers N]\n"
     "nbl e03-switch-state --run DIR --reset-cells FILE [--workers N]\n";
 
 class Args {
@@ -161,6 +162,12 @@ int run_command(std::string_view command, Args& args) {
         args.finish();
         const auto write = command == "e03-resets" ? nbl::write_e03_resets : nbl::write_e03_recurrence;
         write(path, cells, std::cout, workers);
+    } else if (command == "e03-reset-timing") {
+        const auto path = args.required("--run");
+        const auto cells = args.required("--recurrence-cells");
+        const auto workers = args.number("--workers").value_or(1);
+        args.finish();
+        nbl::write_e03_reset_timing(path, cells, std::cout, workers);
     } else if (command == "e03-switch-state") {
         const auto path = args.required("--run");
         const auto cells = args.required("--reset-cells");

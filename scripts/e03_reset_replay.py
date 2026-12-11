@@ -5,6 +5,7 @@ from e03_statistics import STRIDE, mix
 
 ORIGINS = ("reward_modulated", "sham")
 PANELS = {"changing": 20480, "stable": 20481}
+RECURRENCE_PANELS = {"changing": 21504, "stable": 21505}
 LIFETIMES, BLOCKS, CHOICES = 64, 8, 24
 STEPS = BLOCKS * CHOICES
 

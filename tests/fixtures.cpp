@@ -410,6 +410,25 @@ void e03_analysis_contract(const fs::path& manifest, const fs::path& scratch) {
             recurrence.str().starts_with("case,seed,origin,panel,condition") &&
             recurrence.str().find("feedback_tape,activation_writes\n") != std::string::npos,
             "recurrence diagnosis lost a scheduled lifetime or its activation ledger");
+    const auto recurrence_path = scratch / "recurrence.csv";
+    std::ofstream(recurrence_path, std::ios::binary) << recurrence.str();
+    std::ostringstream timing;
+    write_e03_reset_timing(run, recurrence_path, timing, 2);
+    require(std::ranges::count(timing.str(), '\n') == expected_rows - 8 + 1,
+            "reset timing diagnosis lost a scheduled lifetime");
+    auto changed_recurrence = recurrence.str();
+    const auto oracle = changed_recurrence.find("\n0,53101,reward_modulated,changing,oracle,0,");
+    require(oracle != std::string::npos, "missing reset timing oracle control");
+    const auto oracle_end = changed_recurrence.find('\n', oracle + 1);
+    require(oracle_end != std::string::npos, "missing reset timing oracle activation count");
+    auto& oracle_last_digit = changed_recurrence.at(oracle_end - 1);
+    oracle_last_digit = oracle_last_digit == '0' ? '1' : '0';
+    const auto changed_recurrence_path = scratch / "changed-recurrence.csv";
+    std::ofstream(changed_recurrence_path, std::ios::binary) << changed_recurrence;
+    std::ostringstream rejected_timing;
+    reject([&] { write_e03_reset_timing(run, changed_recurrence_path, rejected_timing, 2); },
+           "reset timing diagnosis accepted a mismatched archived oracle");
+    require(rejected_timing.str().empty(), "reset timing diagnosis emitted outcomes after a replay mismatch");
     const auto reset_path = scratch / "resets.csv";
     std::ofstream(reset_path, std::ios::binary) << reset_cells.str();
     std::ostringstream state_probes;

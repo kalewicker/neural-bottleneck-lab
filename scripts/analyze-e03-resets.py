@@ -8,8 +8,8 @@ from pathlib import Path
 from statistics import mean
 import tomllib
 
-from e03_reset_replay import (BLOCKS, CHOICES, LIFETIMES, ORIGINS, PANELS, STEPS, fold, observable_steps,
-                              panel_tape, uncertainty_steps)
+from e03_reset_replay import (BLOCKS, CHOICES, LIFETIMES, ORIGINS, PANELS, RECURRENCE_PANELS, STEPS,
+                              fold, observable_steps, panel_tape, uncertainty_steps)
 from e03_statistics import STRIDE, index_rows, mix, percentile_bounds, pp, require, resamples, rows
 
 
@@ -17,7 +17,6 @@ CONDITIONS = ("continuous", "observable", "yoked", "oracle", "frozen")
 CONTRASTS = (("observable", "yoked"), ("observable", "continuous"), ("observable", "frozen"),
              ("yoked", "continuous"), ("oracle", "continuous"))
 EARLY_MODES = ("early_plastic", "early_recurrence")
-RECURRENCE_PANELS = {"changing": 21504, "stable": 21505}
 RECURRENCE_CONTRASTS = (
     ("early_recurrence", "early_plastic"), ("early_recurrence", "yoked"), ("early_recurrence", "continuous"),
     ("early_recurrence", "frozen"), ("early_recurrence", "observable"), ("early_plastic", "observable"),

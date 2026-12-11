@@ -527,6 +527,38 @@ std::vector<RecurrenceLifetime> assess_recurrence(const Genome& genome, std::uin
     return assess_reset_rules(genome, seed, panel, fixed_mapping, recurrence_rules, ResetPolicy::early_recurrence);
 }
 
+std::vector<ResetTimingLifetime> assess_reset_timing(const Genome& genome, std::uint64_t seed, std::uint64_t panel,
+                                                     std::optional<Arm> fixed_mapping) {
+    constexpr auto early_rule = recurrence_rules[static_cast<std::size_t>(ResetPolicy::early_recurrence)];
+    constexpr auto oracle_rule = recurrence_rules[static_cast<std::size_t>(ResetPolicy::oracle)];
+    constexpr ResetRule scheduled_reset{.clear_activations = true};
+    RateNetwork net(with_treatment(genome, reset_treatment));
+    std::vector<ResetTimingLifetime> result(reset_lifetimes);
+    for (std::uint32_t lifetime = 0; lifetime < reset_lifetimes; ++lifetime) {
+        const BanditKey key{seed, panel, lifetime};
+        auto& [observed, advanced, matched, matched_advanced, oracle] = result[lifetime];
+        observed = run_reset_lifetime(net, genome, key, fixed_mapping, early_rule);
+        oracle = run_reset_lifetime(net, genome, key, fixed_mapping, oracle_rule);
+
+        auto advanced_steps = observed.reset_steps;
+        std::vector<std::uint32_t> matched_steps, matched_switches;
+        for (const auto start : oracle.reset_steps) {
+            const auto first = std::ranges::lower_bound(advanced_steps, start);
+            if (first != advanced_steps.end() && *first < start + reset_shape.choices / 2) {
+                matched_steps.push_back(*first);
+                matched_switches.push_back(start);
+                // Moving the first reset in the window to its start preserves order and count.
+                *first = start;
+            }
+        }
+
+        advanced = run_reset_lifetime(net, genome, key, fixed_mapping, scheduled_reset, advanced_steps);
+        matched = run_reset_lifetime(net, genome, key, fixed_mapping, scheduled_reset, matched_steps);
+        matched_advanced = run_reset_lifetime(net, genome, key, fixed_mapping, scheduled_reset, matched_switches);
+    }
+    return result;
+}
+
 std::vector<StateLifetime> assess_switch_state(const Genome& genome, std::uint64_t seed, std::uint64_t panel,
                                               std::optional<Arm> fixed_mapping) {
     RateNetwork net(with_treatment(genome, reset_treatment));
