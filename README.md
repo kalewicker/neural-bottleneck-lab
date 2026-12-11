@@ -72,6 +72,8 @@ Advancing the same resets to the true switch times recovered 3.26 points of chan
 
 Graded recurrence attenuation reached nearly every early switch window. Its changing-context estimate was 0.55 points below confirmed joint reset alone and 1.42 points below frozen weights. [Recurrence attenuation diagnosis](docs/e03-attenuation-closeout.md)
 
+A clock-free Bayesian observer reached 90.30% optimal choices, 10.12 points above the early-joint neural controller. The block-clock reference reached 79.79% in the first six switched choices, compared with 38.83% for the clock-free observer. [Observable evidence benchmark](docs/e03-observers-closeout.md)
+
 ## T02 task and readouts
 
 The public manifest schedules 64 paired lifetimes of eight blocks of 24 choices. Each hidden mapping is an independent pseudorandom draw. Reward probabilities are 0.8 and 0.2. A potential reward is determined by seed, panel, lifetime, block, choice, and arm. A policy's path through earlier choices therefore cannot change the reward it receives after reconverging with another policy. All neural policies receive a constant channel and a one-hot encoding of the previous action and reward. Feedback arrives after the action, and block boundaries preserve state and carry no observation cue.
