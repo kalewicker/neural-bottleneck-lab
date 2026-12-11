@@ -1,6 +1,6 @@
 """Independent reconstruction of the E03 reset panels and observable detector."""
 
-from e03_statistics import STRIDE, mix
+from e03_statistics import STRIDE, mix, require
 
 
 ORIGINS = ("reward_modulated", "sham")
@@ -9,6 +9,15 @@ RECURRENCE_PANELS = {"changing": 21504, "stable": 21505}
 ATTENUATION_PANELS = {"changing": 22528, "stable": 22529}
 LIFETIMES, BLOCKS, CHOICES = 64, 8, 24
 STEPS = BLOCKS * CHOICES
+
+
+def assessment_seeds(manifest):
+    seeds = tuple(manifest["seeds"])
+    require(seeds and len(set(seeds)) == len(seeds), "invalid seed panel")
+    require((manifest["blocks"], manifest["choices"], manifest["assessment_lifetimes"],
+             manifest["stable_assessment_lifetimes"]) == (BLOCKS, CHOICES, LIFETIMES, LIFETIMES),
+            "archive geometry differs from the assessment protocol")
+    return seeds
 
 
 def fold(word, *coordinates):
@@ -32,7 +41,7 @@ def sign_fingerprint(bits):
     return word
 
 
-def panel_tape(seed, panel, lifetime, panel_key=None):
+def bandit_draws(seed, panel, lifetime, panel_key=None):
     key = PANELS[panel] if panel_key is None else panel_key
     mapping_key = fold(mix(seed ^ 1), key, lifetime)
     reward_key = fold(mix(seed ^ 2), key, lifetime)
@@ -51,7 +60,12 @@ def panel_tape(seed, panel, lifetime, panel_key=None):
                 word = fold(reward_key, block, choice, attempt, arm)
             reward_words.append(word % 5 < (4 if arm == mappings[block] else 1))
         potentials.append(reward_words)
-    return mappings, switches, potentials, sign_fingerprint(sign_bits(seed, panel, lifetime, key))
+    return mappings, switches, potentials
+
+
+def panel_tape(seed, panel, lifetime, panel_key=None):
+    return (*bandit_draws(seed, panel, lifetime, panel_key),
+            sign_fingerprint(sign_bits(seed, panel, lifetime, panel_key)))
 
 
 def detector_state(state, symbol):
