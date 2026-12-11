@@ -232,12 +232,15 @@ Genome add_evidence_readout(Genome genome, float gain) {
 }
 
 ReadoutTrial run_readout_lifetime(RateNetwork& net, const Genome& genome, BanditKey key,
-                                 std::optional<Arm> fixed_mapping, Treatment treatment) {
+                                 std::optional<Arm> fixed_mapping, Treatment treatment, bool has_gate = true) {
     net.reset_lifetime();
     Bandit env(key, reset_shape, fixed_mapping);
     auto signs = sign_stream(key.seed, key.panel, key.lifetime);
     const bool learn = treatment != Treatment::static_policy;
     ReadoutTrial trial{};
+    if (has_gate) {
+        trial.initial_gate_bits = std::bit_cast<std::uint32_t>(genome.synapses.back().initial_weight);
+    }
     trial.feedback_tape.reserve(reset_shape.blocks * reset_shape.choices);
     while (!env.done()) {
         const auto choice = take_choice(net, env, signs, treatment, learn);
@@ -248,13 +251,17 @@ ReadoutTrial run_readout_lifetime(RateNetwork& net, const Genome& genome, Bandit
             trial.first_three = trial.score.trajectory;
         }
         trial.feedback_tape.push_back(feedback_symbol(choice));
-        trial.gate_bits = std::bit_cast<std::uint32_t>(net.weights().back());
-        hash_word(trial.gate_trajectory, trial.gate_bits);
+        if (has_gate) {
+            trial.gate_bits = std::bit_cast<std::uint32_t>(net.weights().back());
+            hash_word(trial.gate_trajectory, trial.gate_bits);
+        }
     }
     trial.score.changed_weights = changed_weights(genome, net);
-    const auto expected_changes = static_cast<std::uint64_t>(net.weights().back() != genome.synapses.back().initial_weight);
-    if (trial.score.changed_weights != expected_changes || (!learn && expected_changes != 0)) {
-        throw std::logic_error("E03 evidence readout changed weights outside its active gate");
+    if (has_gate) {
+        const auto expected_changes = static_cast<std::uint64_t>(net.weights().back() != genome.synapses.back().initial_weight);
+        if (trial.score.changed_weights != expected_changes || (!learn && expected_changes != 0)) {
+            throw std::logic_error("E03 evidence readout changed weights outside its active gate");
+        }
     }
     trial.work = assessment_work(net, trial.score.tally.choices, treatment, learn);
     return trial;
@@ -645,6 +652,50 @@ std::vector<ReadoutLifetime> assess_evidence_readout(const Genome& genome, std::
         if (frozen.first_three != reward.first_three || frozen.first_three != sham.first_three ||
             frozen.first_two != authored.first_two) {
             throw std::logic_error("E03 evidence readout changed motor output before its first possible influence");
+        }
+    }
+    return result;
+}
+
+std::vector<GateTransferLifetime> assess_gate_transfer(const Genome& genome, std::uint64_t seed,
+                                                      std::uint64_t donor_panel, Arm donor_arm,
+                                                      const std::array<std::uint64_t, 2>& target_panels) {
+    const auto zero = add_evidence_readout(genome, 0.0F);
+    const auto fixed = add_evidence_readout(genome, 2.0F);
+    const auto continuous = with_treatment(genome, Treatment::reward_modulated);
+    constexpr auto frozen = Treatment::static_policy;
+    constexpr auto learning = Treatment::reward_modulated;
+    RateNetwork zero_net(zero), fixed_net(fixed), continuous_net(continuous);
+    const auto reversed_arm = donor_arm == Arm::left ? Arm::right : Arm::left;
+    auto reward = zero;
+    auto sham = zero;
+    std::vector<GateTransferLifetime> result(reset_lifetimes);
+    for (std::uint32_t life = 0; life < reset_lifetimes; ++life) {
+        auto& [donors, targets] = result[life];
+        const BanditKey source_key{seed, donor_panel, life};
+        donors[0] = run_readout_lifetime(zero_net, zero, source_key, donor_arm, learning);
+        donors[1] = run_readout_lifetime(zero_net, zero, source_key, donor_arm, Treatment::sham);
+        reward.synapses.back().initial_weight = std::bit_cast<float>(donors[0].gate_bits);
+        sham.synapses.back().initial_weight = std::bit_cast<float>(donors[1].gate_bits);
+        RateNetwork reward_net(reward), sham_net(sham);
+        for (std::size_t panel = 0; panel < target_panels.size(); ++panel) {
+            const BanditKey key{seed, target_panels[panel], life};
+            const auto mapping = panel == 0 ? std::optional<Arm>{} : reversed_arm;
+            auto& [zero_frozen, zero_learning, reward_frozen, reward_learning, sham_frozen, fixed_gain, intact] =
+                targets[panel];
+            zero_frozen = run_readout_lifetime(zero_net, zero, key, mapping, frozen);
+            zero_learning = run_readout_lifetime(zero_net, zero, key, mapping, learning);
+            reward_frozen = run_readout_lifetime(reward_net, reward, key, mapping, frozen);
+            reward_learning = run_readout_lifetime(reward_net, reward, key, mapping, learning);
+            sham_frozen = run_readout_lifetime(sham_net, sham, key, mapping, frozen);
+            fixed_gain = run_readout_lifetime(fixed_net, fixed, key, mapping, frozen);
+            intact = run_readout_lifetime(continuous_net, continuous, key, mapping, learning, false);
+            const auto edited = std::span(targets[panel]).first(targets[panel].size() - 1);
+            if (!std::ranges::all_of(edited, [&](const auto& trial) { return trial.first_two == zero_frozen.first_two; }) ||
+                zero_frozen.first_three != zero_learning.first_three ||
+                reward_frozen.first_three != reward_learning.first_three) {
+                throw std::logic_error("E03 gate transfer changed a protected motor prefix");
+            }
         }
     }
     return result;

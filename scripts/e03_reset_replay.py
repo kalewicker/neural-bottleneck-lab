@@ -7,6 +7,7 @@ ORIGINS = ("reward_modulated", "sham")
 PANELS = {"changing": 20480, "stable": 20481}
 RECURRENCE_PANELS = {"changing": 21504, "stable": 21505}
 ATTENUATION_PANELS = {"changing": 22528, "stable": 22529}
+GATE_TRANSFER_PANELS = {"changing": 23552, "stable": 23553}
 LIFETIMES, BLOCKS, CHOICES = 64, 8, 24
 STEPS = BLOCKS * CHOICES
 
@@ -41,11 +42,12 @@ def sign_fingerprint(bits):
     return word
 
 
-def bandit_draws(seed, panel, lifetime, panel_key=None):
+def bandit_draws(seed, panel, lifetime, panel_key=None, fixed_arm=None):
     key = PANELS[panel] if panel_key is None else panel_key
     mapping_key = fold(mix(seed ^ 1), key, lifetime)
     reward_key = fold(mix(seed ^ 2), key, lifetime)
-    mappings = [fold(mapping_key, block, 0, 0, 0) & 1 if panel == "changing" else seed & 1
+    stable_arm = seed & 1 if fixed_arm is None else fixed_arm
+    mappings = [fold(mapping_key, block, 0, 0, 0) & 1 if panel == "changing" else stable_arm
                 for block in range(BLOCKS)]
     switches = [block * CHOICES for block in range(1, BLOCKS) if mappings[block] != mappings[block - 1]]
     potentials = []

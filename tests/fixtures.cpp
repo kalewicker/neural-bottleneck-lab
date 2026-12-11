@@ -428,6 +428,28 @@ void e03_analysis_contract(const fs::path& manifest, const fs::path& scratch) {
     require(std::ranges::count(evidence_readout.str(), '\n') == 8 * 64 * 4 + 1 &&
             evidence_readout.str().find("gate_bits,gate_trajectory,feedback_tape\n") != std::string::npos,
             "evidence readout lost a scheduled lifetime or its gate fingerprint");
+    const auto readout_path = scratch / "readout.csv";
+    std::ofstream(readout_path, std::ios::binary) << evidence_readout.str();
+    std::ostringstream gate_transfer;
+    write_e03_gate_transfer(run, readout_path, gate_transfer, 2);
+    require(std::ranges::count(gate_transfer.str(), '\n') == 4 * 64 * (2 + 2 * 7) + 1 &&
+            gate_transfer.str().find("gate_trajectory,initial_gate_bits,feedback_tape\n") != std::string::npos,
+            "gate transfer lost a donor or target lifetime");
+    auto changed_readout = evidence_readout.str();
+    const auto donor = changed_readout.find("\n0,53101,reward_modulated,stable,reward,0,");
+    require(donor != std::string::npos, "missing archived reward gate donor");
+    const auto donor_end = changed_readout.find('\n', donor + 1);
+    require(donor_end != std::string::npos, "missing archived donor tape");
+    const auto tape_separator = changed_readout.rfind(',', donor_end);
+    require(tape_separator != std::string::npos && tape_separator > donor + 1, "missing donor gate fingerprint");
+    auto& donor_last_digit = changed_readout.at(tape_separator - 1);
+    donor_last_digit = donor_last_digit == '0' ? '1' : '0';
+    const auto changed_readout_path = scratch / "changed-readout.csv";
+    std::ofstream(changed_readout_path, std::ios::binary) << changed_readout;
+    std::ostringstream rejected_transfer;
+    reject([&] { write_e03_gate_transfer(run, changed_readout_path, rejected_transfer, 2); },
+           "gate transfer accepted a mismatched donor fingerprint");
+    require(rejected_transfer.str().empty(), "gate transfer emitted outcomes after a donor mismatch");
     auto changed_attenuation = attenuation.str();
     auto parent_trajectory = changed_attenuation.find("\n0,53101,reward_modulated,changing,frozen,0,");
     require(parent_trajectory != std::string::npos, "missing archived frozen readout parent");

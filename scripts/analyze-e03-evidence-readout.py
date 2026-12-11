@@ -4,21 +4,19 @@ import argparse
 from collections import Counter, defaultdict
 from fractions import Fraction
 from itertools import product
-from math import tanh
 from pathlib import Path
 from statistics import mean
-from struct import Struct
 import tomllib
 
+from e03_readout_replay import WINDOW, count_score, gate_trace
 from e03_reset_replay import (ATTENUATION_PANELS, CHOICES, LIFETIMES, ORIGINS, STEPS, assessment_seeds,
-                              bandit_draws, fold, read_bandit_tape, sign_bits, sign_fingerprint)
+                              bandit_draws, read_bandit_tape, sign_bits, sign_fingerprint)
 from e03_statistics import index_rows, percentile_bounds, pp, require, resamples, rows
 
 
 MODES = ("frozen", "reward", "sham", "fixed")
 ARCHIVED = ("continuous", "early_joint")
 KEY = ("case", "origin", "panel", "lifetime", "condition")
-WINDOW = CHOICES // 4
 FIRST = tuple(step for step in range(STEPS) if step % CHOICES < WINDOW)
 LAST = tuple(step for step in range(STEPS) if step % CHOICES >= CHOICES - WINDOW)
 IDENTITY_FIELDS = ("choices", "suboptimal", "rewards", "early_choices", "early_suboptimal", "late_choices",
@@ -28,38 +26,6 @@ CONTRASTS = (
     ("changing", "reward", "fixed"), ("changing", "reward", "early_joint"), ("changing", "reward", "hazard"),
     ("stable", "reward", "continuous"), ("stable", "reward", "frozen"), ("stable", "reward", "sham"),
 )
-FLOAT32 = Struct("=f")
-UINT32 = Struct("=I")
-
-
-def f32(value):
-    return FLOAT32.unpack(FLOAT32.pack(value))[0]
-
-
-def gate_trace(tape, mode, bits):
-    gain = 2.0 if mode == "fixed" else 0.0
-    initial_gain = gain
-    evidence, previous_vote = 0.0, 0
-    weight_hash = 0
-    magnitude = tanh(0.5)
-    eta, decay, vote_weight = map(f32, (0.05, 0.9, 0.1))
-    for symbol, flip in zip(tape, bits, strict=True):
-        vote = 1 if symbol in (1, 2) else -1
-        if mode in ("reward", "sham"):
-            signed_reward = -vote if mode == "sham" and flip else vote
-            total = gain + eta * (magnitude * signed_reward) * evidence
-            gain = f32(max(-4.0, min(4.0, total)))
-        gain_bits = UINT32.unpack(FLOAT32.pack(gain))[0]
-        weight_hash = fold(weight_hash, gain_bits)
-        evidence = f32(vote_weight * previous_vote + decay * evidence)
-        previous_vote = vote
-    return gain, {"gate_bits": gain_bits, "gate_trajectory": weight_hash, "changed_weights": int(gain != initial_gain)}
-
-
-def count_score(tape, mappings, switches):
-    good = [symbol // 2 == mappings[step // CHOICES] for step, symbol in enumerate(tape)]
-    return Counter(choices=len(good), optimal=sum(good), switch_n=len(switches) * WINDOW,
-                   switch_good=sum(sum(good[start:start + WINDOW]) for start in switches))
 
 
 def validate(manifest, archived_file, observer_file, readout_file):
@@ -110,8 +76,8 @@ def validate(manifest, archived_file, observer_file, readout_file):
                             row["feedback_tape"][:3] == frozen["feedback_tape"][:3],
                             f"premature three-choice output change at {key}")
                 tape = read_bandit_tape(row, seed, mappings, potentials, key)
-                gain, gate = gate_trace(tape, mode, bits)
                 learning = mode in ("reward", "sham")
+                gain, gate = gate_trace(tape, bits, 2.0 if mode == "fixed" else 0.0, learning, mode == "sham")
                 counts = {"choices": STEPS, "syn_ops": STEPS * (inherited_edges + 6), "neuron_ops": STEPS * (neurons + 1),
                           "plastic_ops": STEPS if learning else 0, "sign_draws": STEPS if learning else 0}
                 good = [symbol // 2 == mappings[step // CHOICES] for step, symbol in enumerate(tape)]
